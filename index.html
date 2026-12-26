@@ -1,0 +1,300 @@
+<!DOCTYPE html>
+<html lang="ru">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>3D-платформа</title>
+<meta name="claude:search" content="Небольшая 3D-игра на платформе: персонаж-таблетка ходит и прыгает по большому случайно сгенерированному острову с холмами, деревьями и водой. Вид от первого или третьего лица. Мультиплеер по номеру комнаты. Управление клавиатурой или экранным джойстиком, камера поворачивается перетаскиванием. Основа для 3D-платформера.">
+<style>
+:root{--sky:#9fd6e8;--ink:#14324a;--pad:#ffffffb3;color-scheme:light;box-sizing:border-box;padding-top:env(safe-area-inset-top,0px);padding-bottom:env(safe-area-inset-bottom,0px)}
+@media (prefers-color-scheme:dark){:root:not([data-theme="light"]){--sky:#172044;--ink:#eef3ff;--pad:#ffffff30;color-scheme:dark}}
+:root[data-theme="dark"]{--sky:#172044;--ink:#eef3ff;--pad:#ffffff30;color-scheme:dark}
+html{scroll-padding-top:env(safe-area-inset-top,0px)}
+html,body{margin:0;height:100%;overflow:hidden}
+body{background:var(--sky);color:var(--ink);font:15px system-ui,sans-serif;user-select:none;-webkit-user-select:none}
+canvas{position:fixed;inset:0;touch-action:none}
+#view{position:fixed;top:calc(12px + env(safe-area-inset-top,0px));right:12px;border:0;border-radius:20px;padding:10px 16px;background:var(--pad);color:var(--ink);font:600 14px system-ui,sans-serif}
+#regen{position:fixed;top:calc(12px + env(safe-area-inset-top,0px));left:12px;border:0;border-radius:20px;padding:10px 16px;background:var(--pad);color:var(--ink);font:600 14px system-ui,sans-serif}
+#net{position:fixed;top:calc(62px + env(safe-area-inset-top,0px));left:12px;right:12px;display:flex;flex-wrap:wrap;gap:8px;align-items:center;pointer-events:none}
+#code,#join,#invite{pointer-events:auto;border:0;border-radius:20px;padding:10px 14px;background:var(--pad);color:var(--ink);font:600 16px system-ui,sans-serif}
+#code{width:8ch;user-select:text;-webkit-user-select:text}
+#code::placeholder{color:var(--ink);opacity:.6}
+#status{flex-basis:100%}
+#hint{position:fixed;top:0;left:0;right:0;padding:calc(142px + env(safe-area-inset-top,0px)) 16px 0;text-align:center;pointer-events:none}
+.ctl{position:fixed;bottom:0;border-radius:50%;background:var(--pad);touch-action:none;margin-bottom:calc(24px + env(safe-area-inset-bottom,0px))}
+#stick{left:20px;width:120px;height:120px}
+#knob{position:absolute;left:35px;top:35px;width:50px;height:50px;border-radius:50%;background:var(--ink);opacity:.7}
+#jump{right:20px;width:96px;height:96px;border:0;color:var(--ink);font:600 15px system-ui,sans-serif}
+</style>
+</head>
+<body>
+<div id="hint">Джойстик или WASD, прыжок — кнопка или пробел.<br>Тяните экран, чтобы повернуть камеру.</div>
+<button id="regen">Новая карта</button>
+<div id="net"><input id="code" inputmode="numeric" maxlength="4" placeholder="Номер" aria-label="Номер комнаты"><button id="join">Войти в комнату</button><button id="invite">Позвать друга</button><div id="status" role="status"></div></div>
+<div id="stick" class="ctl"><div id="knob"></div></div>
+<button id="jump" class="ctl">Прыжок</button>
+<button id="view">Вид со стороны</button>
+<script src="https://cdnjs.cloudflare.com/ajax/libs/three.js/r128/three.min.js"></script>
+<script>
+const $=id=>document.getElementById(id);
+if(!window.THREE){$('hint').textContent='Не удалось загрузить 3D-библиотеку. Обновите страницу.';}else{
+const scene=new THREE.Scene();
+const camera=new THREE.PerspectiveCamera(60,1,.1,200);
+const renderer=new THREE.WebGLRenderer({antialias:true,alpha:true});
+renderer.setPixelRatio(Math.min(devicePixelRatio,2));
+renderer.shadowMap.enabled=true;
+document.body.prepend(renderer.domElement);
+const resize=()=>{renderer.setSize(innerWidth,innerHeight);camera.aspect=innerWidth/innerHeight;camera.updateProjectionMatrix()};
+addEventListener('resize',resize);resize();
+
+scene.add(new THREE.HemisphereLight(0xffffff,0x556677,.7));
+const sun=new THREE.DirectionalLight(0xffffff,.7);
+sun.position.set(8,16,6);sun.castShadow=true;
+Object.assign(sun.shadow.camera,{left:-15,right:15,top:15,bottom:-15});
+sun.shadow.mapSize.set(1024,1024);
+scene.add(sun);
+
+function box(w,h,d,color,x,y,z,parent=scene){
+  const m=new THREE.Mesh(new THREE.BoxGeometry(w,h,d),new THREE.MeshLambertMaterial({color}));
+  m.position.set(x,y,z);m.castShadow=m.receiveShadow=true;parent.add(m);return m;
+}
+// Ландшафт: остров из шума
+const SIZE=160,SEG=128,CELL=SIZE/SEG;
+let H=[],trees=[],world=null,seed=1,grounded=false;
+scene.add(sun.target);
+scene.fog=new THREE.Fog(0,50,140);
+const tint=()=>scene.fog.color.set(getComputedStyle(document.documentElement).getPropertyValue('--sky').trim());
+tint();matchMedia('(prefers-color-scheme: dark)').addEventListener('change',tint);
+new MutationObserver(tint).observe(document.documentElement,{attributes:true});
+const water=new THREE.Mesh(new THREE.PlaneGeometry(600,600),new THREE.MeshPhongMaterial({color:0x2f8fc4,transparent:true,opacity:.72}));
+water.rotation.x=-Math.PI/2;scene.add(water);
+const rnd=(x,z)=>{const n=Math.sin(x*127.1+z*311.7+seed*74.7)*43758.5453;return n-Math.floor(n)};
+function noise(x,z){
+  const i=Math.floor(x),j=Math.floor(z),a=x-i,b=z-j,u=a*a*(3-2*a),v=b*b*(3-2*b);
+  const top=rnd(i,j)*(1-u)+rnd(i+1,j)*u,bot=rnd(i,j+1)*(1-u)+rnd(i+1,j+1)*u;
+  return top*(1-v)+bot*v;
+}
+function heightAt(x,z){
+  const gx=Math.max(0,Math.min(SEG-.001,(x+SIZE/2)/CELL)),gz=Math.max(0,Math.min(SEG-.001,(z+SIZE/2)/CELL));
+  const i=Math.floor(gx),j=Math.floor(gz),a=gx-i,b=gz-j,n=SEG+1,k=j*n+i;
+  return a+b<=1?H[k]+(H[k+1]-H[k])*a+(H[k+n]-H[k])*b
+    :H[k+n+1]+(H[k+n]-H[k+n+1])*(1-a)+(H[k+1]-H[k+n+1])*(1-b);
+}
+function build(n){
+  if(world){scene.remove(world);world.traverse(o=>{if(o.isMesh){o.geometry.dispose();o.material.dispose()}})}
+  world=new THREE.Group();scene.add(world);
+  seed=n||Math.random()*1000;H=[];trees=[];
+  const geo=new THREE.PlaneGeometry(SIZE,SIZE,SEG,SEG);geo.rotateX(-Math.PI/2);
+  const pos=geo.attributes.position,colors=[],col=new THREE.Color();
+  for(let k=0;k<pos.count;k++){
+    const x=pos.getX(k),z=pos.getZ(k);
+    const f=noise(x/34,z/34)*.65+noise(x/14,z/14)*.25+noise(x/6,z/6)*.1;
+    const h=Math.max(-1.3,(f-.4)*24-Math.max(0,Math.hypot(x,z)/80-.6)*30);
+    H.push(h);pos.setY(k,h);
+    col.set(h<.6?0xe3cf8f:h<3.5?0x6fbf5a:h<6?0x458f45:h<8?0x8d8780:0xf2f5f7);
+    col.multiplyScalar(.92+rnd(x,z)*.16);colors.push(col.r,col.g,col.b);
+  }
+  geo.setAttribute('color',new THREE.Float32BufferAttribute(colors,3));geo.computeVertexNormals();
+  const land=new THREE.Mesh(geo,new THREE.MeshLambertMaterial({vertexColors:true}));
+  land.receiveShadow=true;world.add(land);
+  for(let k=0;k<2500&&trees.length<350;k++){
+    const x=(rnd(k,1)-.5)*SIZE*.9,z=(rnd(k,2)-.5)*SIZE*.9,h=heightAt(x,z);
+    if(h>.9&&h<5.5&&Math.hypot(x,z)>6)trees.push([x,h,z]);
+  }
+  const m=new THREE.Matrix4();
+  [[new THREE.CylinderGeometry(.22,.3,1.4,7),0x7a5232,.6],[new THREE.ConeGeometry(1.2,2.8,8),0x2f7a43,2.6]].forEach(([g,color,y])=>{
+    const mesh=new THREE.InstancedMesh(g,new THREE.MeshLambertMaterial({color}),trees.length);
+    mesh.castShadow=true;mesh.frustumCulled=false;
+    trees.forEach((t,i)=>mesh.setMatrixAt(i,m.makeTranslation(t[0],t[1]+y,t[2])));
+    world.add(mesh);
+  });
+  let x=0;while(x<60&&heightAt(x,0)<.8)x+=2;
+  const z=(Math.random()-.5)*4;p.set(x,heightAt(x,z)+2,z);vy=0;
+}
+
+// Персонаж
+const hero=new THREE.Group();scene.add(hero);
+// Таблетка: две цветные половинки с круглыми концами
+const pill=new THREE.Group();hero.add(pill);
+function part(geo,color,y){
+  const m=new THREE.Mesh(geo,new THREE.MeshPhongMaterial({color,shininess:60}));
+  m.position.y=y;m.castShadow=true;pill.add(m);
+}
+part(new THREE.CylinderGeometry(.45,.45,.45,32,1,true),0xf4f1ea,.675);
+part(new THREE.SphereGeometry(.45,32,16,0,Math.PI*2,Math.PI/2,Math.PI/2),0xf4f1ea,.45);
+part(new THREE.CylinderGeometry(.45,.45,.45,32,1,true),0xe8443a,1.125);
+part(new THREE.SphereGeometry(.45,32,16,0,Math.PI*2,0,Math.PI/2),0xe8443a,1.35);
+box(.1,.15,.06,0x14324a,-.15,1.3,.44,pill);
+box(.1,.15,.06,0x14324a,.15,1.3,.44,pill);
+
+const keys={};let jumpWish=0,coyote=0,vy=0,yaw=0,pitch=-.15,first=true,walk=0,joyX=0,joyY=0;
+const toggle=()=>{first=!first;$('view').textContent=first?'Вид со стороны':'От первого лица'};
+$('view').addEventListener('click',e=>{toggle();e.currentTarget.blur()});
+addEventListener('keydown',e=>{if(e.code==='KeyV'&&!e.repeat)toggle()});
+camera.rotation.order='YXZ';
+const jump=()=>jumpWish=.12;
+addEventListener('keydown',e=>{keys[e.code]=true;if(e.code==='Space'){e.preventDefault();if(!e.repeat)jump()}});
+addEventListener('keyup',e=>keys[e.code]=false);
+addEventListener('blur',()=>{for(const k in keys)keys[k]=false});
+$('jump').addEventListener('pointerdown',e=>{e.preventDefault();jump()});
+
+function drag(el,move,end){
+  let id=null,last;
+  el.addEventListener('pointerdown',e=>{if(id!==null)return;id=e.pointerId;last=e;el.setPointerCapture(id);move(e,0)});
+  el.addEventListener('pointermove',e=>{if(e.pointerId!==id)return;move(e,e.clientX-last.clientX,e.clientY-last.clientY);last=e});
+  const stop=e=>{if(e.pointerId!==id)return;id=null;if(end)end()};
+  el.addEventListener('pointerup',stop);el.addEventListener('pointercancel',stop);
+}
+drag($('stick'),e=>{
+  const r=$('stick').getBoundingClientRect();
+  let x=(e.clientX-r.left-60)/45,y=(e.clientY-r.top-60)/45;
+  const l=Math.max(1,Math.hypot(x,y));joyX=x/l;joyY=y/l;
+  $('knob').style.transform=`translate(${joyX*35}px,${joyY*35}px)`;
+},()=>{joyX=joyY=0;$('knob').style.transform=''});
+drag(renderer.domElement,(e,dx,dy=0)=>{yaw-=dx*.008;pitch=Math.max(-1.4,Math.min(1.4,pitch-dy*.006))});
+
+const p=hero.position,clock=new THREE.Clock();
+build();
+$('regen').addEventListener('click',e=>{build();e.currentTarget.blur()});
+
+// Мультиплеер: у всех в комнате карта строится из её номера
+const others=new Map();let room=null,timer=0;
+const say=t=>$('status').textContent=t;
+function makeOther(id){
+  let n=0;for(const ch of id)n=(n*31+ch.charCodeAt(0))%360;
+  const g=pill.clone(true);g.position.set(0,0,0);g.rotation.set(0,0,0);
+  [2,3].forEach(i=>{g.children[i].material=g.children[i].material.clone();g.children[i].material.color.setHSL(.1+n/450,.8,.5)});
+  scene.add(g);return g;
+}
+function syncPeers(peers){
+  const here=new Set();
+  for(const q of peers){
+    const {x,y,z,r}=q.presence;
+    if(q.sameTab||![x,y,z,r].every(Number.isFinite))continue;
+    here.add(q.peer);
+    let o=others.get(q.peer);
+    if(!o){o={g:makeOther(q.peer),to:new THREE.Vector3(),r};o.g.position.set(x,y,z);others.set(q.peer,o)}
+    o.to.set(x,y,z);o.r=r;
+  }
+  for(const [id,o] of others)if(!here.has(id)){scene.remove(o.g);others.delete(id)}
+}
+function reset(text){
+  const old=room;room=null;clearInterval(timer);
+  if(old&&old.ws)old.ws.close();
+  syncPeers([]);say(text);
+  $('join').textContent='Войти в комнату';$('code').disabled=false;$('regen').hidden=false;
+}
+// Позиции пересылает наш сервер (server.js)
+const myPos=()=>[p.x,p.y,p.z,first?yaw+Math.PI:hero.rotation.y].map(v=>+v.toFixed(2));
+const show=(all,me)=>syncPeers(Object.entries(all).filter(([id])=>id!==me).map(([id,v])=>({peer:id,presence:{x:v[0],y:v[1],z:v[2],r:v[3]}})));
+function start(r,code){
+  build(Number(code)+1);$('code').blur();$('join').textContent='Выйти';
+  r.ready=true;
+}
+function connect(code){
+  if(!location.protocol.startsWith('http')){reset('Откройте игру по ссылке с сервера, а не из файла.');return}
+  const r=room={ready:false,ws:null},players=new Map();
+  const open=()=>{
+    if(room!==r)return;
+    const ws=r.ws=new WebSocket((location.protocol==='https:'?'wss://':'ws://')+location.host+'/?room='+code);
+    ws.onopen=()=>{if(room===r&&!r.ready)start(r,code)};
+    ws.onmessage=e=>{
+      const m=JSON.parse(e.data);
+      if(m.bye)players.delete(m.bye);else players.set(m.id,{v:m.v,t:Date.now()});
+    };
+    ws.onclose=()=>{if(room!==r)return;players.clear();setTimeout(open,2000)};
+  };
+  open();
+  timer=setInterval(()=>{
+    if(!r.ready)return;
+    const up=r.ws.readyState===1;
+    if(up&&r.ws.bufferedAmount<4096)r.ws.send(JSON.stringify(myPos()));
+    const all={};
+    for(const [id,o] of players){if(Date.now()-o.t>15000)players.delete(id);else all[id]=o.v}
+    show(all,'');
+    say(up?'Комната '+code+'. Игроков: '+(players.size+1):'Связь пропала, переподключаюсь…');
+  },66);
+  setTimeout(()=>{if(room===r&&!r.ready)reset('Сервер не отвечает. Подождите минуту и попробуйте снова.')},90000);
+}
+$('join').addEventListener('click',e=>{
+  e.currentTarget.blur();
+  if(room){reset('');return}
+  const code=$('code').value.trim();
+  if(!/^\d{1,4}$/.test(code)){say('Введите номер комнаты: от 1 до 4 цифр.');return}
+  $('code').disabled=true;$('regen').hidden=true;$('join').textContent='Отмена';say('Подключаюсь…');
+  connect(code);
+});
+
+// Приглашение: ссылка вида адрес#room-1234 сразу открывает комнату
+$('invite').addEventListener('click',e=>{
+  const b=e.currentTarget;b.blur();
+  if(!location.protocol.startsWith('http')){say('Ссылка заработает, когда файл будет выложен на сайт.');return}
+  if(!room){$('code').value=String(1000+Math.floor(Math.random()*9000));$('join').click()}
+  const url=location.href.split('#')[0]+'#room-'+$('code').value.trim();
+  const done=t=>{b.textContent=t;setTimeout(()=>b.textContent='Позвать друга',2500)};
+  const copy=()=>navigator.clipboard.writeText(url).then(()=>done('Ссылка скопирована'),()=>done('Не скопировалась'));
+  if(navigator.share)navigator.share({url}).catch(err=>{if(err.name!=='AbortError')copy()});else copy();
+});
+function fromLink(){
+  const m=location.hash.match(/^#room-(\d{1,4})$/);
+  if(m&&!room){$('code').value=m[1];$('join').click()}
+}
+addEventListener('hashchange',fromLink);
+setTimeout(fromLink,0);
+
+(function loop(){
+  requestAnimationFrame(loop);
+  const dt=Math.min(clock.getDelta(),.033);
+  let ix=joyX+((keys.KeyD||keys.ArrowRight)?1:0)-((keys.KeyA||keys.ArrowLeft)?1:0);
+  let iy=joyY+((keys.KeyS||keys.ArrowDown)?1:0)-((keys.KeyW||keys.ArrowUp)?1:0);
+  const len=Math.max(1,Math.hypot(ix,iy));ix/=len;iy/=len;
+  const s=Math.sin(yaw),c=Math.cos(yaw);
+  const vx=(ix*c+iy*s)*6,vz=(iy*c-ix*s)*6;
+  p.x+=vx*dt;p.z+=vz*dt;
+  const far=Math.hypot(p.x,p.z);
+  if(far>78){p.x*=78/far;p.z*=78/far}
+  for(const [tx,ty,tz] of trees){
+    const dx=p.x-tx,dz=p.z-tz,d=Math.hypot(dx,dz);
+    if(d<.75&&d>0&&p.y<ty+2){p.x=tx+dx/d*.75;p.z=tz+dz/d*.75}
+  }
+
+  vy-=25*dt;p.y+=vy*dt;
+  const g=heightAt(p.x,p.z);
+  let ground=false;
+  if(p.y<=g||(grounded&&vy<=0&&p.y-g<.4)){p.y=g;vy=0;ground=true}
+  grounded=ground;
+  coyote=ground?.1:coyote-dt;jumpWish-=dt;
+  if(jumpWish>0&&coyote>0){vy=9.5;jumpWish=coyote=0;grounded=false}
+  sun.position.set(p.x+8,p.y+16,p.z+6);sun.target.position.copy(p);
+
+  const moving=Math.hypot(vx,vz)>.3;
+  if(moving){
+    const d=Math.atan2(vx,vz)-hero.rotation.y;
+    hero.rotation.y+=Math.atan2(Math.sin(d),Math.cos(d))*Math.min(1,dt*14);
+    walk+=dt*11;
+  }
+  const step=ground&&moving?Math.abs(Math.sin(walk)):0;
+  pill.position.y=step*.15;
+  pill.rotation.z=ground&&moving?Math.sin(walk)*.1:0;
+  hero.visible=!first;
+
+  if(first){
+    camera.position.set(p.x,p.y+1.35+step*.07,p.z);
+    camera.rotation.set(pitch,yaw,0);
+  }else{
+    const cx=p.x+s*9,cz=p.z+c*9;
+    camera.position.set(cx,Math.max(p.y+5.5,heightAt(cx,cz)+1.5),cz);
+    camera.lookAt(p.x,p.y+1,p.z);
+  }
+  if(room){
+    for(const o of others.values()){
+      o.g.position.lerp(o.to,Math.min(1,dt*22));
+      const d=o.r-o.g.rotation.y;o.g.rotation.y+=Math.atan2(Math.sin(d),Math.cos(d))*Math.min(1,dt*12);
+    }
+  }
+  renderer.render(scene,camera);
+})();
+}
+</script>
+</body>
+</html>

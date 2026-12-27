@@ -43,6 +43,7 @@ canvas{position:fixed;inset:0;touch-action:none}
 <button id="jump" class="ctl">Прыжок</button>
 <button id="view">Вид со стороны</button>
 <script src="https://cdnjs.cloudflare.com/ajax/libs/three.js/r128/three.min.js"></script>
+<script src="https://cdnjs.cloudflare.com/ajax/libs/cannon.js/0.6.2/cannon.min.js"></script>
 <script>
 const $=id=>document.getElementById(id);
 if(!window.THREE){$('hint').textContent='Не удалось загрузить 3D-библиотеку. Обновите страницу.';}else{
@@ -171,49 +172,49 @@ drag(renderer.domElement,(e,dx,dy=0)=>{yaw-=dx*.008;pitch=Math.max(-1.4,Math.min
 // Деревья и блоки
 const B=1.2;
 let inst=[],logs=new Map(),cols=new Map(),wood=0,cool=0,note='';
-function resetWorld(){logs=new Map();cols=new Map();hud()}
+let PW=null,down=0,me=null,acc=0,replay=false;
+const V=(x,y,z)=>new CANNON.Vec3(x,y,z);
+function resetWorld(){
+  logs=new Map();cols=new Map();down=0;me=null;hero.rotation.set(0,0,0);
+  PW=new CANNON.World();PW.gravity.set(0,-20,0);PW.solver.iterations=12;PW.allowSleep=true;
+  PW.defaultContactMaterial.friction=.5;PW.defaultContactMaterial.restitution=.25;
+  const data=[];
+  for(let i=0;i<=SEG;i++){data[i]=[];for(let j=0;j<=SEG;j++)data[i][j]=H[(SEG-j)*(SEG+1)+i]}
+  const land=new CANNON.Body({mass:0,shape:new CANNON.Heightfield(data,{elementSize:CELL})});
+  land.position.set(-SIZE/2,0,SIZE/2);land.quaternion.setFromAxisAngle(V(1,0,0),-Math.PI/2);PW.addBody(land);
+  hud();
+}
+// Тело из шаров: движок сам считает падение, вращение, удары и качение
+function chain(mass,r,offsets){
+  const b=new CANNON.Body({mass,linearDamping:.1,angularDamping:.3});
+  offsets.forEach(y=>b.addShape(new CANNON.Sphere(r),V(0,y,0)));
+  return b;
+}
 function hud(t){if(t!==undefined)note=t;$('info').textContent='Древесина: '+wood+(note?' · '+note:'')}
 const facing=()=>first?yaw+Math.PI:hero.rotation.y;
 function model(i){
-  const [x,y,z]=trees[i],g=new THREE.Group(),inner=new THREE.Group();
-  const trunk=new THREE.Mesh(new THREE.CylinderGeometry(.22,.3,3.2,7),new THREE.MeshLambertMaterial({color:0x7a5232}));
+  const [x,y,z]=trees[i],g=new THREE.Group();
+  const trunk=new THREE.Mesh(new THREE.CylinderGeometry(.26,.32,3.2,9),new THREE.MeshLambertMaterial({color:0x7a5232}));
   const leaves=new THREE.Mesh(new THREE.ConeGeometry(1.2,2.8,8),new THREE.MeshLambertMaterial({color:0x2f7a43}));
-  trunk.position.y=1.6;leaves.position.y=2.6;trunk.castShadow=leaves.castShadow=true;
-  inner.add(trunk);inner.add(leaves);g.add(inner);g.position.set(x,y,z);world.add(g);
+  leaves.position.y=1;trunk.castShadow=leaves.castShadow=true;
+  g.add(trunk);g.add(leaves);g.position.set(x,y+1.6,z);world.add(g);
   const zero=new THREE.Matrix4().makeScale(0,0,0);
   inst.forEach(m=>{m.setMatrixAt(i,zero);m.instanceMatrix.needsUpdate=true});
   trees[i][1]=-999;
-  return {g,inner,leaves};
+  const b=chain(30,.3,[-1.3,-.65,0,.65,1.3]);b.position.set(x,y+1.6,z);PW.addBody(b);
+  return {g,b,leaves,grow:1,by:false};
 }
-// Простая физика: опрокидывание с отскоком и полёт с ударами о землю
-function topple(o,dt){
-  o.w+=9*Math.sin(Math.max(o.a,.12))*dt;o.a+=o.w*dt;
-  if(o.a>=Math.PI/2){o.a=Math.PI/2;o.w=o.w>1?-o.w*.3:0}
-}
-function fly(l,h){
-  const f=l.f;f.vy-=25*h;f.x+=f.vx*h;f.y+=f.vy*h;f.z+=f.vz*h;f.spin+=f.w*h;
-  const floor=heightAt(f.x,f.z)+.3;
-  if(f.y<floor){
-    f.y=floor;f.vy=f.vy<-3?-f.vy*.35:0;f.vx*=.75;f.vz*=.75;f.w*=.5;
-    f.spin+=(Math.round(f.spin/Math.PI)*Math.PI-f.spin)*.3;
-    if(!f.vy){f.vx*=.8;f.vz*=.8}
-  }
-  f.time+=h;
-  if((f.y<=floor+.01&&Math.hypot(f.vx,f.vz)<.4&&!f.vy)||f.time>5){f.spin=0;f.done=true}
-}
-function place3(l){
-  const f=l.f;
-  l.g.position.set(f.x-Math.sin(l.ry)*1.6,f.y,f.z-Math.cos(l.ry)*1.6);
-  l.inner.rotation.x=Math.PI/2+f.spin;
-}
+function sync(l){l.g.position.copy(l.b.position);l.g.quaternion.copy(l.b.quaternion)}
+function settle(){for(let k=0;k<240;k++)PW.step(1/60)}
 // Одни и те же события применяются у всех игроков
-let replay=false;
 function apply(e,mine){
   if(e.t==='block'){
     const key=e.x+','+e.z,col=cols.get(key)||[];
     col.push([e.y,e.y+B]);cols.set(key,col);
     const m=new THREE.Mesh(new THREE.BoxGeometry(B,B,B),new THREE.MeshLambertMaterial({color:col.length%2?0xc08a4e:0xab7741}));
-    m.position.set(e.x*B,e.y+B/2,e.z*B);m.castShadow=m.receiveShadow=true;world.add(m);return;
+    m.position.set(e.x*B,e.y+B/2,e.z*B);m.castShadow=m.receiveShadow=true;world.add(m);
+    const box=new CANNON.Body({mass:0,shape:new CANNON.Box(V(B/2,B/2,B/2))});
+    box.position.set(e.x*B,e.y+B/2,e.z*B);PW.addBody(box);return;
   }
   if(!trees[e.i])return;
   let l=logs.get(e.i);
@@ -221,66 +222,68 @@ function apply(e,mine){
   if(e.t==='hit'&&(l.state==='stand'||l.state==='fallen')){
     l.hp-=20;
     if(mine)hud('Дерево: '+Math.max(0,l.hp)+' HP');
-    if(l.hp>0)return;
+    if(l.hp>0){if(l.b){l.b.wakeUp();l.b.velocity.y+=1.5}return}
     if(l.state==='stand'){
-      Object.assign(l,model(e.i),{state:'fallen',hp:60,a:0,w:.3,falling:true,grow:1});
-      l.g.rotation.y=l.ry=e.ry;
+      Object.assign(l,model(e.i),{state:'fallen',hp:60});
+      // только толчок у макушки, дальше всё делает гравитация
+      l.b.angularVelocity.set(Math.cos(e.ry)*1.2,0,-Math.sin(e.ry)*1.2);
+      l.b.velocity.set(Math.sin(e.ry)*1.9,0,Math.cos(e.ry)*1.9);
+      if(replay)settle();
       if(mine)hud('Дерево упало! 60 HP');
     }else{
-      world.remove(l.g);l.state='gone';
+      world.remove(l.g);PW.remove(l.b);l.state='gone';
       if(mine){wood+=4;hud('+4 древесины')}
     }
   }else if(e.t==='take'&&l.state==='fallen'){
-    l.state='held';l.holder=mine?'me':e.p;l.f=null;l.falling=false;l.leaves.visible=false;
+    l.state='held';l.holder=mine?'me':e.p;PW.remove(l.b);l.leaves.visible=false;
   }else if(e.t==='drop'&&l.state==='held'){
-    l.state='fallen';l.ry=e.ry;l.holder=null;
-    const v=e.v||0;
-    l.f={x:e.x,y:e.y,z:e.z,vx:Math.sin(e.ry)*v,vy:v?5:0,vz:Math.cos(e.ry)*v,w:v?7:1,spin:0,time:0,by:mine,hit:false};
-    if(replay){while(!l.f.done)fly(l,1/60);place3(l);l.f=null}
+    l.state='fallen';l.holder=null;l.by=mine;l.struck=false;
+    const b=l.b,v=e.v||0,dx=Math.sin(e.ry),dz=Math.cos(e.ry);
+    b.position.set(e.x,e.y,e.z);b.quaternion.setFromVectors(V(0,1,0),V(dx,0,dz));
+    b.velocity.set(dx*v,v?5:0,dz*v);b.angularVelocity.set(dz*v*.4,v*.2,-dx*v*.4);
+    PW.addBody(b);b.wakeUp();
+    if(replay)settle();
   }
 }
-let acc=0;
+// Сбитая таблетка тоже настоящее тело
+function knock(v){
+  const h=held();if(h)emit({t:'drop',i:h[0],x:p.x,y:p.y+2.4,z:p.z,ry:facing(),v:0});
+  me=chain(8,.45,[-.45,.45]);me.position.set(p.x,p.y+.95,p.z);
+  me.velocity.set(v.x*.8,6,v.z*.8);me.angularVelocity.set(v.z*.5,0,-v.x*.5);
+  PW.addBody(me);down=2.8;hud('Вас сбило деревом!');
+}
+function lean(){
+  if(!me)return {a:0,r:facing()};
+  const u=me.quaternion.vmult(V(0,1,0));
+  return {a:Math.acos(Math.max(-1,Math.min(1,u.y))),r:Math.atan2(u.x,u.z)};
+}
 function updateTrees(dt){
   cool-=dt;acc+=dt;
-  const steps=Math.floor(acc*60);acc-=steps/60;
+  while(acc>=1/60){PW.step(1/60);acc-=1/60}
   for(const l of logs.values()){
     if(!l.g)continue;
+    if(l.grow){l.grow=Math.max(0,l.grow-dt*1.8);l.leaves.scale.setScalar(l.grow||.001);if(!l.grow)l.leaves.visible=false}
     if(l.state==='held'){
       const o=l.holder==='me'?null:others.get(l.holder);
       if(l.holder!=='me'&&!o)continue;
       const at=o?o.g.position:p,r=o?o.g.rotation.y:facing();
-      l.g.position.set(at.x-Math.sin(r)*1.6,at.y+2.4,at.z-Math.cos(r)*1.6);
-      l.g.rotation.y=r;l.inner.rotation.x=Math.PI/2;
+      l.g.position.set(at.x,at.y+2.4,at.z);l.g.rotation.set(Math.PI/2,0,-r);
       continue;
     }
-    l.g.rotation.y=l.ry;
-    if(!l.leaves.visible)l.grow=0;
-    else{l.grow=Math.max(0,l.grow-dt*1.8);l.leaves.scale.setScalar(l.grow);if(!l.grow)l.leaves.visible=false}
-    if(l.falling){topple(l,dt);l.inner.rotation.x=l.a;if(l.a===Math.PI/2&&!l.w)l.falling=false}
-    else if(l.f){
-      for(let k=0;k<steps&&!l.f.done;k++){
-        fly(l,1/60);
-        const f=l.f;
-        if(!f.by&&!f.hit&&down<=0&&Math.hypot(f.vx,f.vz)>3&&Math.abs(f.y-p.y-.9)<1.6){
-          const sx=Math.sin(l.ry),sz=Math.cos(l.ry),t=Math.max(-1.6,Math.min(1.6,(p.x-f.x)*sx+(p.z-f.z)*sz));
-          if(Math.hypot(p.x-f.x-sx*t,p.z-f.z-sz*t)<.9){f.hit=true;knock(f.vx,f.vz)}
-        }
-      }
-      place3(l);if(l.f.done)l.f=null;
+    if(l.state!=='fallen')continue;
+    sync(l);
+    const v=l.b.velocity;
+    if(!l.by&&!l.struck&&!me&&Math.hypot(v.x,v.z)>3){
+      const near=l.b.shapeOffsets.some(o=>{const w=l.b.quaternion.vmult(o).vadd(l.b.position);return Math.hypot(w.x-p.x,w.y-p.y-.9,w.z-p.z)<1.05});
+      if(near){l.struck=true;knock(v)}
     }
   }
-}
-// Сбитый игрок падает так же, как дерево
-let down=0,kx=0,kz=0;const body={a:0,w:0};
-function knock(x,z){
-  const h=held();if(h)emit({t:'drop',i:h[0],x:p.x,y:p.y+2,z:p.z,ry:facing(),v:0});
-  down=2.5;kx=x*.8;kz=z*.8;vy=7;grounded=false;body.a=0;body.w=3;
-  hero.rotation.y=Math.atan2(-x,-z);hud('Вас сбило деревом!');
-}
-function updateBody(dt){
-  if(down>0){down-=dt;topple(body,dt);kx*=1-dt*(grounded?5:.5);kz*=1-dt*(grounded?5:.5);if(down<=0)hud('')}
-  else body.a=Math.max(0,body.a-dt*4);
-  hero.rotation.x=-body.a;
+  if(me){
+    down-=dt;
+    const foot=me.quaternion.vmult(V(0,-.9,0)).vadd(me.position);
+    p.set(foot.x,foot.y,foot.z);hero.quaternion.copy(me.quaternion);vy=0;
+    if(down<=0){PW.remove(me);me=null;down=0;hero.rotation.set(0,0,0);p.y=Math.max(p.y,heightAt(p.x,p.z));hud('')}
+  }
 }
 function emit(e){
   apply(e,true);
@@ -293,8 +296,8 @@ function target(onlyFallen){
     const l=logs.get(i);let x=t[0],z=t[2];
     if(l&&(l.state==='held'||l.state==='gone'))return;
     if(l&&l.state==='fallen'){
-      const sx=Math.sin(l.ry),sz=Math.cos(l.ry),bx=l.g.position.x,bz=l.g.position.z;
-      const k=Math.max(0,Math.min(3.5,(p.x-bx)*sx+(p.z-bz)*sz));x=bx+sx*k;z=bz+sz*k;
+      const u=l.b.quaternion.vmult(V(0,1,0)),c=l.b.position;
+      const k=Math.max(-1.6,Math.min(1.6,(p.x-c.x)*u.x+(p.z-c.z)*u.z));x=c.x+u.x*k;z=c.z+u.z*k;
     }else if(onlyFallen)return;
     const dx=x-p.x,dz=z-p.z,d=Math.hypot(dx,dz);
     if(d<bd&&(d<1.2||(dx*fx+dz*fz)/d>.4)){bd=d;best=i}
@@ -377,7 +380,7 @@ function syncPeers(peers){
     here.add(q.peer);
     let o=others.get(q.peer);
     if(!o){o={g:makeOther(q.peer),to:new THREE.Vector3(),r};o.g.position.set(x,y,z);others.set(q.peer,o)}
-    o.to.set(x,y+Math.sin(Math.abs(a))*.45,z);o.r=r;o.g.rotation.x=a;
+    o.to.set(x,y,z);o.r=r;o.g.rotation.x=a;
   }
   for(const [id,o] of others)if(!here.has(id)){scene.remove(o.g);others.delete(id)}
 }
@@ -388,7 +391,7 @@ function reset(text){
   $('join').textContent='Войти в комнату';$('code').disabled=false;$('regen').hidden=false;
 }
 // Позиции пересылает наш сервер (server.js)
-const myPos=()=>[p.x,p.y,p.z,first&&down<=0?yaw+Math.PI:hero.rotation.y,-body.a].map(v=>+v.toFixed(2));
+const myPos=()=>[p.x,p.y,p.z,me?lean().r:first?yaw+Math.PI:hero.rotation.y,lean().a].map(v=>+v.toFixed(2));
 const show=(all,me)=>syncPeers(Object.entries(all).filter(([id])=>id!==me).map(([id,v])=>({peer:id,presence:{x:v[0],y:v[1],z:v[2],r:v[3],a:v[4]||0}})));
 function start(r,code){
   build(Number(code)+1);$('code').blur();$('join').textContent='Выйти';
@@ -455,7 +458,7 @@ setTimeout(fromLink,0);
   const len=Math.max(1,Math.hypot(ix,iy));ix/=len;iy/=len;
   const s=Math.sin(yaw),c=Math.cos(yaw);
   let vx=(ix*c+iy*s)*6,vz=(iy*c-ix*s)*6;
-  updateBody(dt);if(down>0){vx=kx;vz=kz}
+  if(down>0){vx=0;vz=0}
   p.x+=vx*dt;p.z+=vz*dt;
   const far=Math.hypot(p.x,p.z);
   if(far>78){p.x*=78/far;p.z*=78/far}
@@ -480,13 +483,14 @@ setTimeout(fromLink,0);
     walk+=dt*11;
   }
   const step=ground&&moving?Math.abs(Math.sin(walk)):0;
-  pill.position.y=step*.15+Math.sin(body.a)*.45;
+  pill.position.y=step*.15;
   pill.rotation.z=ground&&moving?Math.sin(walk)*.1:0;
   hero.visible=!first;
 
   if(first){
-    camera.position.set(p.x,p.y+.35+Math.cos(body.a)+step*.07,p.z);
-    camera.rotation.set(pitch,yaw,body.a*.6);
+    const a=lean().a;
+    camera.position.set(p.x,p.y+.35+Math.cos(a)+step*.07,p.z);
+    camera.rotation.set(pitch,yaw,a*.6);
   }else{
     const cx=p.x+s*9,cz=p.z+c*9;
     camera.position.set(cx,Math.max(p.y+5.5,heightAt(cx,cz)+1.5),cz);

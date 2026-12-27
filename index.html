@@ -33,11 +33,12 @@ canvas{position:fixed;inset:0;touch-action:none}
 </style>
 </head>
 <body>
-<div id="hint">Джойстик или WASD, прыжок — пробел. ПКМ — удар, E — взять, Q — кинуть, F — блок.<br>Тяните экран, чтобы повернуть камеру.</div>
+<div id="hint">Джойстик или WASD, прыжок — пробел. Клик — захватить мышь, Esc или Tab — отпустить. ПКМ — удар, E — взять, Q — кинуть, F — блок.<br>Тяните экран, чтобы повернуть камеру.</div>
 <button id="regen">Новая карта</button>
 <div id="net"><input id="code" inputmode="numeric" maxlength="4" placeholder="Номер" aria-label="Номер комнаты"><button id="join">Войти в комнату</button><button id="invite">Позвать друга</button><div id="status" role="status"></div></div>
 <div id="stick" class="ctl"><div id="knob"></div></div>
 <div id="info"></div>
+<div id="cross" hidden style="position:fixed;left:50%;top:50%;width:6px;height:6px;margin:-3px;border-radius:50%;background:#fff;box-shadow:0 0 3px #000;pointer-events:none"></div>
 <div id="acts"><button id="bHit">Удар</button><button id="bTake">Взять (E)</button><button id="bThrow">Кинуть (Q)</button><button id="bBlock">Блок (F)</button></div>
 <button id="jump" class="ctl">Прыжок</button>
 <button id="view">Вид со стороны</button>
@@ -154,7 +155,7 @@ $('jump').addEventListener('pointerdown',e=>{e.preventDefault();jump()});
 
 function drag(el,move,end){
   let id=null,last;
-  el.addEventListener('pointerdown',e=>{if(id!==null||e.button===2)return;id=e.pointerId;last=e;el.setPointerCapture(id);move(e,0)});
+  el.addEventListener('pointerdown',e=>{if(id!==null||e.button===2||(e.pointerType==='mouse'&&el===renderer.domElement))return;id=e.pointerId;last=e;el.setPointerCapture(id);move(e,0)});
   el.addEventListener('pointermove',e=>{if(e.pointerId!==id)return;move(e,e.clientX-last.clientX,e.clientY-last.clientY);last=e});
   const stop=e=>{if(e.pointerId!==id)return;id=null;if(end)end()};
   el.addEventListener('lostpointercapture',stop);el.addEventListener('pointerup',stop);el.addEventListener('pointercancel',stop);
@@ -175,16 +176,38 @@ function hud(t){if(t!==undefined)note=t;$('info').textContent='Древесин�
 const facing=()=>first?yaw+Math.PI:hero.rotation.y;
 function model(i){
   const [x,y,z]=trees[i],g=new THREE.Group(),inner=new THREE.Group();
-  [[new THREE.CylinderGeometry(.22,.3,1.4,7),0x7a5232,.7],[new THREE.ConeGeometry(1.2,2.8,8),0x2f7a43,2.6]].forEach(([geo,color,h])=>{
-    const m=new THREE.Mesh(geo,new THREE.MeshLambertMaterial({color}));m.position.y=h;m.castShadow=true;inner.add(m);
-  });
-  g.add(inner);g.position.set(x,y,z);world.add(g);
+  const trunk=new THREE.Mesh(new THREE.CylinderGeometry(.22,.3,3.2,7),new THREE.MeshLambertMaterial({color:0x7a5232}));
+  const leaves=new THREE.Mesh(new THREE.ConeGeometry(1.2,2.8,8),new THREE.MeshLambertMaterial({color:0x2f7a43}));
+  trunk.position.y=1.6;leaves.position.y=2.6;trunk.castShadow=leaves.castShadow=true;
+  inner.add(trunk);inner.add(leaves);g.add(inner);g.position.set(x,y,z);world.add(g);
   const zero=new THREE.Matrix4().makeScale(0,0,0);
   inst.forEach(m=>{m.setMatrixAt(i,zero);m.instanceMatrix.needsUpdate=true});
   trees[i][1]=-999;
-  return {g,inner};
+  return {g,inner,leaves};
+}
+// Простая физика: опрокидывание с отскоком и полёт с ударами о землю
+function topple(o,dt){
+  o.w+=9*Math.sin(Math.max(o.a,.12))*dt;o.a+=o.w*dt;
+  if(o.a>=Math.PI/2){o.a=Math.PI/2;o.w=o.w>1?-o.w*.3:0}
+}
+function fly(l,h){
+  const f=l.f;f.vy-=25*h;f.x+=f.vx*h;f.y+=f.vy*h;f.z+=f.vz*h;f.spin+=f.w*h;
+  const floor=heightAt(f.x,f.z)+.3;
+  if(f.y<floor){
+    f.y=floor;f.vy=f.vy<-3?-f.vy*.35:0;f.vx*=.75;f.vz*=.75;f.w*=.5;
+    f.spin+=(Math.round(f.spin/Math.PI)*Math.PI-f.spin)*.3;
+    if(!f.vy){f.vx*=.8;f.vz*=.8}
+  }
+  f.time+=h;
+  if((f.y<=floor+.01&&Math.hypot(f.vx,f.vz)<.4&&!f.vy)||f.time>5){f.spin=0;f.done=true}
+}
+function place3(l){
+  const f=l.f;
+  l.g.position.set(f.x-Math.sin(l.ry)*1.6,f.y,f.z-Math.cos(l.ry)*1.6);
+  l.inner.rotation.x=Math.PI/2+f.spin;
 }
 // Одни и те же события применяются у всех игроков
+let replay=false;
 function apply(e,mine){
   if(e.t==='block'){
     const key=e.x+','+e.z,col=cols.get(key)||[];
@@ -200,7 +223,7 @@ function apply(e,mine){
     if(mine)hud('Дерево: '+Math.max(0,l.hp)+' HP');
     if(l.hp>0)return;
     if(l.state==='stand'){
-      Object.assign(l,model(e.i),{state:'fallen',hp:60,fall:0});
+      Object.assign(l,model(e.i),{state:'fallen',hp:60,a:0,w:.3,falling:true,grow:1});
       l.g.rotation.y=l.ry=e.ry;
       if(mine)hud('Дерево упало! 60 HP');
     }else{
@@ -208,33 +231,56 @@ function apply(e,mine){
       if(mine){wood+=4;hud('+4 древесины')}
     }
   }else if(e.t==='take'&&l.state==='fallen'){
-    l.state='held';l.holder=mine?'me':e.p;l.anim=null;l.fall=1;
+    l.state='held';l.holder=mine?'me':e.p;l.f=null;l.falling=false;l.leaves.visible=false;
   }else if(e.t==='drop'&&l.state==='held'){
     l.state='fallen';l.ry=e.ry;l.holder=null;
-    l.anim={t:0,from:l.g.position.clone(),to:new THREE.Vector3(e.x-Math.sin(e.ry)*2,e.y+.6,e.z-Math.cos(e.ry)*2)};
+    const v=e.v||0;
+    l.f={x:e.x,y:e.y,z:e.z,vx:Math.sin(e.ry)*v,vy:v?5:0,vz:Math.cos(e.ry)*v,w:v?7:1,spin:0,time:0,by:mine,hit:false};
+    if(replay){while(!l.f.done)fly(l,1/60);place3(l);l.f=null}
   }
 }
+let acc=0;
 function updateTrees(dt){
-  cool-=dt;
+  cool-=dt;acc+=dt;
+  const steps=Math.floor(acc*60);acc-=steps/60;
   for(const l of logs.values()){
     if(!l.g)continue;
     if(l.state==='held'){
       const o=l.holder==='me'?null:others.get(l.holder);
       if(l.holder!=='me'&&!o)continue;
       const at=o?o.g.position:p,r=o?o.g.rotation.y:facing();
-      l.g.position.set(at.x-Math.sin(r)*2,at.y+2.9,at.z-Math.cos(r)*2);
+      l.g.position.set(at.x-Math.sin(r)*1.6,at.y+2.4,at.z-Math.cos(r)*1.6);
       l.g.rotation.y=r;l.inner.rotation.x=Math.PI/2;
       continue;
     }
     l.g.rotation.y=l.ry;
-    if(l.fall<1){l.fall=Math.min(1,l.fall+dt*1.3);l.inner.rotation.x=l.fall*l.fall*Math.PI/2;l.g.position.y+=dt*.78}
-    else l.inner.rotation.x=Math.PI/2;
-    if(l.anim){
-      const a=l.anim;a.t=Math.min(1,a.t+dt*1.6);
-      l.g.position.lerpVectors(a.from,a.to,a.t);l.g.position.y+=Math.sin(a.t*Math.PI)*2.5;
-      if(a.t===1)l.anim=null;
+    if(!l.leaves.visible)l.grow=0;
+    else{l.grow=Math.max(0,l.grow-dt*1.8);l.leaves.scale.setScalar(l.grow);if(!l.grow)l.leaves.visible=false}
+    if(l.falling){topple(l,dt);l.inner.rotation.x=l.a;if(l.a===Math.PI/2&&!l.w)l.falling=false}
+    else if(l.f){
+      for(let k=0;k<steps&&!l.f.done;k++){
+        fly(l,1/60);
+        const f=l.f;
+        if(!f.by&&!f.hit&&down<=0&&Math.hypot(f.vx,f.vz)>3&&Math.abs(f.y-p.y-.9)<1.6){
+          const sx=Math.sin(l.ry),sz=Math.cos(l.ry),t=Math.max(-1.6,Math.min(1.6,(p.x-f.x)*sx+(p.z-f.z)*sz));
+          if(Math.hypot(p.x-f.x-sx*t,p.z-f.z-sz*t)<.9){f.hit=true;knock(f.vx,f.vz)}
+        }
+      }
+      place3(l);if(l.f.done)l.f=null;
     }
   }
+}
+// Сбитый игрок падает так же, как дерево
+let down=0,kx=0,kz=0;const body={a:0,w:0};
+function knock(x,z){
+  const h=held();if(h)emit({t:'drop',i:h[0],x:p.x,y:p.y+2,z:p.z,ry:facing(),v:0});
+  down=2.5;kx=x*.8;kz=z*.8;vy=7;grounded=false;body.a=0;body.w=3;
+  hero.rotation.y=Math.atan2(-x,-z);hud('Вас сбило деревом!');
+}
+function updateBody(dt){
+  if(down>0){down-=dt;topple(body,dt);kx*=1-dt*(grounded?5:.5);kz*=1-dt*(grounded?5:.5);if(down<=0)hud('')}
+  else body.a=Math.max(0,body.a-dt*4);
+  hero.rotation.x=-body.a;
 }
 function emit(e){
   apply(e,true);
@@ -256,19 +302,19 @@ function target(onlyFallen){
   return best;
 }
 function hit(){
-  if(cool>0||held())return;cool=.35;
+  if(cool>0||down>0||held())return;cool=.35;
   const i=target(false);
   if(i===null)hud('Подойдите к дереву');else emit({t:'hit',i,ry:facing()});
 }
 function take(){
-  if(held())return;
+  if(held()||down>0)return;
   const i=target(true);
   if(i===null)hud('Рядом нет поваленного дерева');else{emit({t:'take',i});hud('Дерево в руках')}
 }
 function toss(){
   const h=held();if(!h)return;
-  const f=facing(),x=p.x+Math.sin(f)*8,z=p.z+Math.cos(f)*8;
-  emit({t:'drop',i:h[0],x,y:Math.max(0,heightAt(x,z)),z,ry:f});hud('');
+  const f=facing();
+  emit({t:'drop',i:h[0],x:p.x+Math.sin(f),y:p.y+2.2,z:p.z+Math.cos(f),ry:f,v:12});hud('');
 }
 function place(){
   if(wood<2){hud('Нужно 2 древесины на блок');return}
@@ -297,6 +343,19 @@ function groundAt(){
 addEventListener('keydown',e=>{if(e.repeat||e.target===$('code'))return;const fn={KeyE:take,KeyQ:toss,KeyF:place}[e.code];if(fn)fn()});
 renderer.domElement.addEventListener('contextmenu',e=>e.preventDefault());
 renderer.domElement.addEventListener('pointerdown',e=>{if(e.button===2)hit()});
+// Мышь: клик захватывает, Esc или Tab освобождают
+hero.rotation.order='YXZ';
+const canvas=renderer.domElement,lock=()=>{if(canvas.requestPointerLock)canvas.requestPointerLock()};
+canvas.addEventListener('click',e=>{if(e.pointerType!=='touch'&&matchMedia('(pointer:fine)').matches)lock()});
+document.addEventListener('mousemove',e=>{
+  if(document.pointerLockElement!==canvas)return;
+  yaw-=e.movementX*.0025;pitch=Math.max(-1.4,Math.min(1.4,pitch-e.movementY*.0025));
+});
+document.addEventListener('pointerlockchange',()=>$('cross').hidden=document.pointerLockElement!==canvas);
+addEventListener('keydown',e=>{
+  if(e.code!=='Tab'||e.repeat)return;
+  e.preventDefault();if(document.pointerLockElement)document.exitPointerLock();else lock();
+});
 const p=hero.position,clock=new THREE.Clock();
 build();
 $('regen').addEventListener('click',e=>{build();e.currentTarget.blur()});
@@ -306,19 +365,19 @@ const others=new Map();let room=null,timer=0;
 const say=t=>$('status').textContent=t;
 function makeOther(id){
   let n=0;for(const ch of id)n=(n*31+ch.charCodeAt(0))%360;
-  const g=pill.clone(true);g.position.set(0,0,0);g.rotation.set(0,0,0);
+  const g=pill.clone(true);g.position.set(0,0,0);g.rotation.set(0,0,0);g.rotation.order='YXZ';
   [2,3].forEach(i=>{g.children[i].material=g.children[i].material.clone();g.children[i].material.color.setHSL(.1+n/450,.8,.5)});
   scene.add(g);return g;
 }
 function syncPeers(peers){
   const here=new Set();
   for(const q of peers){
-    const {x,y,z,r}=q.presence;
+    const {x,y,z,r,a}=q.presence;
     if(q.sameTab||![x,y,z,r].every(Number.isFinite))continue;
     here.add(q.peer);
     let o=others.get(q.peer);
     if(!o){o={g:makeOther(q.peer),to:new THREE.Vector3(),r};o.g.position.set(x,y,z);others.set(q.peer,o)}
-    o.to.set(x,y,z);o.r=r;
+    o.to.set(x,y+Math.sin(Math.abs(a))*.45,z);o.r=r;o.g.rotation.x=a;
   }
   for(const [id,o] of others)if(!here.has(id)){scene.remove(o.g);others.delete(id)}
 }
@@ -329,8 +388,8 @@ function reset(text){
   $('join').textContent='Войти в комнату';$('code').disabled=false;$('regen').hidden=false;
 }
 // Позиции пересылает наш сервер (server.js)
-const myPos=()=>[p.x,p.y,p.z,first?yaw+Math.PI:hero.rotation.y].map(v=>+v.toFixed(2));
-const show=(all,me)=>syncPeers(Object.entries(all).filter(([id])=>id!==me).map(([id,v])=>({peer:id,presence:{x:v[0],y:v[1],z:v[2],r:v[3]}})));
+const myPos=()=>[p.x,p.y,p.z,first&&down<=0?yaw+Math.PI:hero.rotation.y,-body.a].map(v=>+v.toFixed(2));
+const show=(all,me)=>syncPeers(Object.entries(all).filter(([id])=>id!==me).map(([id,v])=>({peer:id,presence:{x:v[0],y:v[1],z:v[2],r:v[3],a:v[4]||0}})));
 function start(r,code){
   build(Number(code)+1);$('code').blur();$('join').textContent='Выйти';
   r.ready=true;
@@ -344,7 +403,7 @@ function connect(code){
     ws.onopen=()=>{if(room===r&&!r.ready)start(r,code)};
     ws.onmessage=e=>{
       const m=JSON.parse(e.data);
-      if(m.hist){const keep=p.clone();wood=r.synced?wood:0;r.synced=true;build(Number(code)+1);p.copy(keep);m.hist.forEach(x=>apply(x,false))}
+      if(m.hist){const keep=p.clone();wood=r.synced?wood:0;r.synced=true;build(Number(code)+1);p.copy(keep);replay=true;m.hist.forEach(x=>apply(x,false));replay=false}
       else if(m.e)apply(m.e,false);
       else if(m.bye)players.delete(m.bye);else players.set(m.id,{v:m.v,t:Date.now()});
     };
@@ -395,7 +454,8 @@ setTimeout(fromLink,0);
   let iy=joyY+((keys.KeyS||keys.ArrowDown)?1:0)-((keys.KeyW||keys.ArrowUp)?1:0);
   const len=Math.max(1,Math.hypot(ix,iy));ix/=len;iy/=len;
   const s=Math.sin(yaw),c=Math.cos(yaw);
-  const vx=(ix*c+iy*s)*6,vz=(iy*c-ix*s)*6;
+  let vx=(ix*c+iy*s)*6,vz=(iy*c-ix*s)*6;
+  updateBody(dt);if(down>0){vx=kx;vz=kz}
   p.x+=vx*dt;p.z+=vz*dt;
   const far=Math.hypot(p.x,p.z);
   if(far>78){p.x*=78/far;p.z*=78/far}
@@ -410,23 +470,23 @@ setTimeout(fromLink,0);
   if(p.y<=g||(grounded&&vy<=0&&p.y-g<.4)){p.y=g;vy=0;ground=true}
   grounded=ground;
   coyote=ground?.1:coyote-dt;jumpWish-=dt;
-  if(jumpWish>0&&coyote>0){vy=9.5;jumpWish=coyote=0;grounded=false}
+  if(jumpWish>0&&coyote>0&&down<=0){vy=9.5;jumpWish=coyote=0;grounded=false}
   sun.position.set(p.x+8,p.y+16,p.z+6);sun.target.position.copy(p);
 
-  const moving=Math.hypot(vx,vz)>.3;
+  const moving=down<=0&&Math.hypot(vx,vz)>.3;
   if(moving){
     const d=Math.atan2(vx,vz)-hero.rotation.y;
     hero.rotation.y+=Math.atan2(Math.sin(d),Math.cos(d))*Math.min(1,dt*14);
     walk+=dt*11;
   }
   const step=ground&&moving?Math.abs(Math.sin(walk)):0;
-  pill.position.y=step*.15;
+  pill.position.y=step*.15+Math.sin(body.a)*.45;
   pill.rotation.z=ground&&moving?Math.sin(walk)*.1:0;
   hero.visible=!first;
 
   if(first){
-    camera.position.set(p.x,p.y+1.35+step*.07,p.z);
-    camera.rotation.set(pitch,yaw,0);
+    camera.position.set(p.x,p.y+.35+Math.cos(body.a)+step*.07,p.z);
+    camera.rotation.set(pitch,yaw,body.a*.6);
   }else{
     const cx=p.x+s*9,cz=p.z+c*9;
     camera.position.set(cx,Math.max(p.y+5.5,heightAt(cx,cz)+1.5),cz);

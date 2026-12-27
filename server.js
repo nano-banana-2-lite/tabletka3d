@@ -28,11 +28,11 @@ wss.on('connection', (ws, req) => {
   ws.on('message', data => {
     try {
       const v = JSON.parse(data);
-      if (Array.isArray(v) && v.length === 4 && v.every(Number.isFinite)) { ws.pos = v; return send({ id, v }); }
+      if (Array.isArray(v) && v.length === 5 && v.every(Number.isFinite)) { ws.pos = v; return send({ id, v }); }
       const src = v.e;
       if (!['hit', 'take', 'drop', 'block'].includes(src.t) || log.length >= 20000) return;
       const e = { t: src.t, p: id };
-      for (const k of ['i', 'x', 'y', 'z', 'ry']) if (Number.isFinite(src[k])) e[k] = src[k];
+      for (const k of ['i', 'x', 'y', 'z', 'ry', 'v']) if (Number.isFinite(src[k])) e[k] = src[k];
       if (e.t === 'take') ws.held = e.i;
       if (e.t === 'drop') ws.held = undefined;
       log.push(e);

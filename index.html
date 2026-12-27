@@ -39,18 +39,25 @@ canvas{position:fixed;inset:0;touch-action:none}
 #craft{display:flex;flex-direction:column;gap:6px;margin-top:10px}
 #craft button{border:0;border-radius:10px;padding:9px;background:var(--pad);color:var(--ink);font:600 13px system-ui,sans-serif}
 #craft button:disabled{opacity:.4}
+#bar{position:fixed;left:50%;transform:translateX(-50%);bottom:calc(152px + env(safe-area-inset-bottom,0px));display:grid;grid-template-columns:repeat(8,minmax(0,44px));gap:3px;width:max-content;max-width:98vw}
+#bar div{width:min(44px,11.5vw);aspect-ratio:1;border-radius:8px;background:var(--pad);font-size:9px;display:flex;flex-direction:column;align-items:center;justify-content:center;overflow:hidden}
+#bar .on,#slots .on{outline:3px solid #ffcc33;outline-offset:-3px}
+#acts{bottom:calc(204px + env(safe-area-inset-bottom,0px))}
+#info{bottom:calc(206px + env(safe-area-inset-bottom,0px))}
+@media (hover:hover) and (pointer:fine){#bar{bottom:12px}#info{bottom:70px}}
 </style>
 </head>
 <body>
-<div id="hint">Джойстик или WASD, прыжок — пробел. Клик — захватить мышь, Esc или Tab — отпустить. ПКМ — удар, E — взять, Q — кинуть, F — блок, G — верстак, I — инвентарь, R — упасть.<br>Тяните экран, чтобы повернуть камеру.</div>
+<div id="hint">Джойстик или WASD, прыжок — пробел. Клик — захватить мышь, Esc или Tab — отпустить. ПКМ — удар, E — взять, Q — кинуть, ЛКМ — использовать предмет, колесо или 1–8 — выбор, I — инвентарь, R — упасть.<br>Тяните экран, чтобы повернуть камеру.</div>
 <button id="regen">Новая карта</button>
 <div id="net"><input id="code" inputmode="numeric" maxlength="4" placeholder="Номер" aria-label="Номер комнаты"><button id="join">Войти в комнату</button><button id="invite">Позвать друга</button><div id="status" role="status"></div></div>
 <div id="stick" class="ctl"><div id="knob"></div></div>
 <div id="info"></div>
+<div id="bar"></div>
 <button id="invBtn">Инвентарь (I)</button>
 <div id="inv" hidden><div id="slots"></div><div id="craft"></div></div>
 <div id="cross" hidden style="position:fixed;left:50%;top:50%;width:6px;height:6px;margin:-3px;border-radius:50%;background:#fff;box-shadow:0 0 3px #000;pointer-events:none"></div>
-<div id="acts"><button id="bHit">Удар</button><button id="bTake">Взять (E)</button><button id="bThrow">Кинуть (Q)</button><button id="bBlock">Блок (F)</button></div>
+<div id="acts"><button id="bHit">Действие</button><button id="bTake">Взять (E)</button><button id="bThrow">Кинуть (Q)</button></div>
 <button id="jump" class="ctl">Прыжок</button>
 <button id="view">Вид со стороны</button>
 <script src="https://cdnjs.cloudflare.com/ajax/libs/three.js/r128/three.min.js"></script>
@@ -186,7 +193,7 @@ let inst=[],logs=new Map(),cols=new Map(),wood=0,cool=0,note='';
 let PW=null,down=0,me=null,acc=0,replay=false;
 const V=(x,y,z)=>new CANNON.Vec3(x,y,z);
 function resetWorld(){
-  piles=new Map();benches=[];logs=new Map();cols=new Map();down=0;me=null;hero.rotation.set(0,0,0);
+  piles=new Map();benches=[];draw();logs=new Map();cols=new Map();down=0;me=null;hero.rotation.set(0,0,0);
   PW=new CANNON.World();PW.gravity.set(0,-20,0);PW.solver.iterations=12;PW.allowSleep=true;
   PW.defaultContactMaterial.friction=.5;PW.defaultContactMaterial.restitution=.25;
   const data=[];
@@ -218,10 +225,19 @@ function spend(id,n){
 }
 const RECIPES=[['rope',{fiber:3}],['bench',{wood:6,fiber:3}],['block',{wood:4},true],['axe',{rope:2,wood:2},true]];
 const nearBench=()=>benches.some(b=>Math.hypot(b[0]-hero.position.x,b[1]-hero.position.z)<3.5);
+let sel=0; // выбранный слот хотбара
+const holding=()=>inv[sel]?inv[sel].id:'';
+const cell=(o,i)=>'<div data-s="'+i+'"'+(i===sel?' class="on"':'')+'>'+(o?NAMES[o.id]+'<b>'+o.n+'</b>':'')+'</div>';
+function select(i){sel=(i+8)%8;draw()}
+function use(){
+  const id=holding();
+  if(id==='block'||id==='bench')place(id);else hit();
+}
 function draw(){
+  $('bar').innerHTML=inv.slice(0,8).map(cell).join('');
   const near=nearBench();
-  $('slots').innerHTML=inv.map(o=>'<div>'+(o?NAMES[o.id]+'<b>'+o.n+'</b>':'')+'</div>').join('');
-  $('craft').innerHTML=RECIPES.map(([id,cost,bench],k)=>'<button data-k="'+k+'"'+((bench&&!near)||Object.keys(cost).some(c=>count(c)<cost[c])?' disabled':'')+'>'+NAMES[id]+': '+Object.entries(cost).map(([c,n])=>NAMES[c].toLowerCase()+' '+n).join(', ')+(bench?' (у верстака)':'')+'</button>').join('')+(count('bench')?'<button data-k="put">Поставить верстак (G)</button>':'');
+  $('slots').innerHTML=inv.map(cell).join('');
+  $('craft').innerHTML=RECIPES.map(([id,cost,bench],k)=>'<button data-k="'+k+'"'+((bench&&!near)||Object.keys(cost).some(c=>count(c)<cost[c])?' disabled':'')+'>'+NAMES[id]+': '+Object.entries(cost).map(([c,n])=>NAMES[c].toLowerCase()+' '+n).join(', ')+(bench?' (у верстака)':'')+'</button>').join('');
 }
 function craft(k){
   const [id,cost,bench]=RECIPES[k];
@@ -362,7 +378,7 @@ function target(onlyFallen){
 function hit(){
   if(cool>0||down>0||held())return;cool=.35;
   const i=target(false);
-  if(i===null)hud('Подойдите к дереву');else emit({t:'hit',i,ry:facing(),d:count('axe')?35:20});
+  if(i===null)hud('Подойдите к дереву');else emit({t:'hit',i,ry:facing(),d:holding()==='axe'?35:20});
 }
 function take(){
   if(held()||down>0)return;
@@ -379,14 +395,13 @@ function toss(){
   const f=facing();
   emit({t:'drop',i:h[0],x:p.x+Math.sin(f),y:p.y+2.2,z:p.z+Math.cos(f),ry:f,v:12});hud('');
 }
-function place(type){
-  const id=type==='bench'?'bench':'block';
-  if(down>0)return;
-  if(!count(id)){hud(id==='block'?'Нет блоков: сделайте на верстаке':'Нет верстака: откройте инвентарь');return}
+function place(id){
+  if(down>0||holding()!==id)return;
   const f=facing(),x=Math.round((p.x+Math.sin(f)*1.8)/B),z=Math.round((p.z+Math.cos(f)*1.8)/B);
   const col=cols.get(x+','+z),y=col?col[col.length-1][1]:heightAt(x*B,z*B);
   if(y>p.y+2.4){hud('Слишком высоко');return}
-  spend(id,1);emit({t:id,x,y,z});hud('');
+  if(!--inv[sel].n)inv[sel]=null;
+  draw();emit({t:id,x,y,z});hud('');
 }
 function fall(){
   if(me)return;
@@ -394,10 +409,14 @@ function fall(){
 }
 $('invBtn').addEventListener('click',e=>{e.currentTarget.blur();toggleInv()});
 $('inv').addEventListener('click',e=>{
-  const k=e.target.dataset.k;
-  if(k==='put')place('bench');else if(k!==undefined)craft(+k);
+  const k=e.target.dataset.k,slot=e.target.closest('[data-s]');
+  if(k!==undefined)craft(+k);
+  else if(slot){const i=+slot.dataset.s;[inv[sel],inv[i]]=[inv[i],inv[sel]]} // перенос в выбранный слот
   draw();
 });
+$('bar').addEventListener('pointerdown',e=>{const c=e.target.closest('[data-s]');if(c){e.preventDefault();select(+c.dataset.s)}});
+addEventListener('wheel',e=>{if($('inv').hidden&&e.deltaY)select(sel+Math.sign(e.deltaY))},{passive:true});
+addEventListener('keydown',e=>{const m=e.code.match(/^Digit([1-8])$/);if(m&&e.target!==$('code'))select(m[1]-1)});
 // Пол под игроком с учётом блоков; бока блоков не пропускают
 function groundAt(){
   for(const [key,col] of cols){
@@ -414,10 +433,12 @@ function groundAt(){
   }
   return g;
 }
-[['bHit',hit],['bTake',take],['bThrow',toss],['bBlock',()=>place()]].forEach(([id,fn])=>$(id).addEventListener('pointerdown',e=>{e.preventDefault();fn()}));
-addEventListener('keydown',e=>{if(e.repeat||e.target===$('code'))return;const fn={KeyE:take,KeyQ:toss,KeyF:()=>place(),KeyG:()=>place('bench'),KeyR:fall,KeyI:toggleInv}[e.code];if(fn)fn()});
+[['bHit',use],['bTake',take],['bThrow',toss]].forEach(([id,fn])=>$(id).addEventListener('pointerdown',e=>{e.preventDefault();fn()}));
+addEventListener('keydown',e=>{if(e.repeat||e.target===$('code'))return;const fn={KeyE:take,KeyQ:toss,KeyR:fall,KeyI:toggleInv}[e.code];if(fn)fn()});
 renderer.domElement.addEventListener('contextmenu',e=>e.preventDefault());
 renderer.domElement.addEventListener('pointerdown',e=>{if(e.button===2)hit()});
+// ЛКМ использует предмет из выбранного слота (первый клик только захватывает мышь)
+renderer.domElement.addEventListener('mousedown',e=>{if(e.button===0&&document.pointerLockElement===renderer.domElement)use()});
 // Мышь: клик захватывает, Esc или Tab освобождают
 hero.rotation.order='YXZ';
 const canvas=renderer.domElement,lock=()=>{if(canvas.requestPointerLock)canvas.requestPointerLock()};

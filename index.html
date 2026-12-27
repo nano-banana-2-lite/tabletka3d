@@ -20,26 +20,27 @@ canvas{position:fixed;inset:0;touch-action:none}
 #code{width:8ch;user-select:text;-webkit-user-select:text}
 #code::placeholder{color:var(--ink);opacity:.6}
 #status{flex-basis:100%}
+#info{position:fixed;left:0;right:0;bottom:calc(170px + env(safe-area-inset-bottom,0px));text-align:center;font-weight:700;pointer-events:none;text-shadow:0 1px 3px var(--sky)}
+#acts{position:fixed;right:12px;bottom:calc(134px + env(safe-area-inset-bottom,0px));display:flex;flex-direction:column;gap:8px}
+#acts button{border:0;border-radius:18px;padding:11px 14px;background:var(--pad);color:var(--ink);font:600 14px system-ui,sans-serif;touch-action:none}
 #hint{position:fixed;top:0;left:0;right:0;padding:calc(142px + env(safe-area-inset-top,0px)) 16px 0;text-align:center;pointer-events:none}
 .ctl{position:fixed;bottom:0;border-radius:50%;background:var(--pad);touch-action:none;margin-bottom:calc(24px + env(safe-area-inset-bottom,0px))}
 #stick{left:20px;width:120px;height:120px}
 #knob{position:absolute;left:35px;top:35px;width:50px;height:50px;border-radius:50%;background:var(--ink);opacity:.7}
 #jump{right:20px;width:96px;height:96px;border:0;color:var(--ink);font:600 15px system-ui,sans-serif}
-#tools{position:fixed;right:16px;bottom:calc(132px + env(safe-area-inset-bottom,0px));display:flex;flex-direction:column;gap:8px;align-items:flex-end}
-.toolbtn{border:0;border-radius:18px;padding:11px 14px;background:var(--pad);color:var(--ink);font:700 14px system-ui,sans-serif;box-shadow:0 2px 8px #0002}
-#inventory{position:fixed;left:12px;bottom:calc(158px + env(safe-area-inset-bottom,0px));padding:9px 13px;border-radius:16px;background:var(--pad);font-weight:700}
-#hint{max-width:620px;margin:auto}
+/* на компьютере с мышью телефонные кнопки не нужны */
+@media (hover:hover) and (pointer:fine){#stick,#jump,#acts{display:none}}
 </style>
 </head>
 <body>
-<div id="hint">WASD / джойстик — движение, пробел — прыжок. E или кнопка — рубить дерево. Добей упавший ствол, чтобы получить 4 дерева. Блок стоит 2 дерева.</div>
+<div id="hint">Джойстик или WASD, прыжок — пробел. ПКМ — удар, E — взять, Q — кинуть, F — блок.<br>Тяните экран, чтобы повернуть камеру.</div>
 <button id="regen">Новая карта</button>
 <div id="net"><input id="code" inputmode="numeric" maxlength="4" placeholder="Номер" aria-label="Номер комнаты"><button id="join">Войти в комнату</button><button id="invite">Позвать друга</button><div id="status" role="status"></div></div>
 <div id="stick" class="ctl"><div id="knob"></div></div>
+<div id="info"></div>
+<div id="acts"><button id="bHit">Удар</button><button id="bTake">Взять (E)</button><button id="bThrow">Кинуть (Q)</button><button id="bBlock">Блок (F)</button></div>
 <button id="jump" class="ctl">Прыжок</button>
 <button id="view">Вид со стороны</button>
-<div id="inventory">🪵 Дерево: <span id="wood">0</span></div>
-<div id="tools"><button id="action" class="toolbtn">Рубить дерево</button><button id="place" class="toolbtn">Поставить блок · 2 🪵</button></div>
 <script src="https://cdnjs.cloudflare.com/ajax/libs/three.js/r128/three.min.js"></script>
 <script>
 const $=id=>document.getElementById(id);
@@ -89,7 +90,7 @@ function heightAt(x,z){
 function build(n){
   if(world){scene.remove(world);world.traverse(o=>{if(o.isMesh){o.geometry.dispose();o.material.dispose()}})}
   world=new THREE.Group();scene.add(world);
-  seed=n||Math.random()*1000;H=[];trees=[];
+  seed=n||Math.random()*1000;H=[];inst=[];trees=[];
   const geo=new THREE.PlaneGeometry(SIZE,SIZE,SEG,SEG);geo.rotateX(-Math.PI/2);
   const pos=geo.attributes.position,colors=[],col=new THREE.Color();
   for(let k=0;k<pos.count;k++){
@@ -103,17 +104,19 @@ function build(n){
   geo.setAttribute('color',new THREE.Float32BufferAttribute(colors,3));geo.computeVertexNormals();
   const land=new THREE.Mesh(geo,new THREE.MeshLambertMaterial({vertexColors:true}));
   land.receiveShadow=true;world.add(land);
-  for(let k=0;k<2500&&trees.length<260;k++){
+  for(let k=0;k<2500&&trees.length<350;k++){
     const x=(rnd(k,1)-.5)*SIZE*.9,z=(rnd(k,2)-.5)*SIZE*.9,h=heightAt(x,z);
-    if(h>.9&&h<5.5&&Math.hypot(x,z)>6){
-      const group=new THREE.Group();group.position.set(x,h,z);
-      const trunk=new THREE.Mesh(new THREE.CylinderGeometry(.22,.3,1.4,7),new THREE.MeshLambertMaterial({color:0x7a5232}));trunk.position.y=.7;trunk.castShadow=true;group.add(trunk);
-      const crown=new THREE.Mesh(new THREE.ConeGeometry(1.2,2.8,8),new THREE.MeshLambertMaterial({color:0x2f7a43}));crown.position.y=2.6;crown.castShadow=true;group.add(crown);
-      const stump=new THREE.Mesh(new THREE.CylinderGeometry(.25,.3,.38,7),new THREE.MeshLambertMaterial({color:0x9a6a3e}));stump.position.y=.19;stump.visible=false;group.add(stump);
-      world.add(group);trees.push({id:'t'+trees.length,x,y:h,z,group,trunk,crown,stump,phase:'standing',fall:0,fallSign:rnd(k,3)>.5?1:-1,hits:0});
-    }
+    if(h>.9&&h<5.5&&Math.hypot(x,z)>6)trees.push([x,h,z]);
   }
+  const m=new THREE.Matrix4();
+  [[new THREE.CylinderGeometry(.22,.3,1.4,7),0x7a5232,.6],[new THREE.ConeGeometry(1.2,2.8,8),0x2f7a43,2.6]].forEach(([g,color,y])=>{
+    const mesh=new THREE.InstancedMesh(g,new THREE.MeshLambertMaterial({color}),trees.length);
+    mesh.castShadow=true;mesh.frustumCulled=false;
+    trees.forEach((t,i)=>mesh.setMatrixAt(i,m.makeTranslation(t[0],t[1]+y,t[2])));
+    world.add(mesh);inst.push(mesh);
+  });
   let x=0;while(x<60&&heightAt(x,0)<.8)x+=2;
+  resetWorld();
   const z=(Math.random()-.5)*4;p.set(x,heightAt(x,z)+2,z);vy=0;
 }
 
@@ -138,17 +141,23 @@ $('view').addEventListener('click',e=>{toggle();e.currentTarget.blur()});
 addEventListener('keydown',e=>{if(e.code==='KeyV'&&!e.repeat)toggle()});
 camera.rotation.order='YXZ';
 const jump=()=>jumpWish=.12;
-addEventListener('keydown',e=>{keys[e.code]=true;if(e.code==='Space'){e.preventDefault();if(!e.repeat)jump()}if(e.code==='KeyE'&&!e.repeat)hitTree()});
+addEventListener('keydown',e=>{keys[e.code]=true;if(e.code==='Space'){e.preventDefault();if(!e.repeat)jump()}});
 addEventListener('keyup',e=>keys[e.code]=false);
-addEventListener('blur',()=>{for(const k in keys)keys[k]=false});
+// Отпускаем все клавиши, когда браузер мог не прислать keyup
+const release=()=>{for(const k in keys)keys[k]=false};
+['blur','focus','pagehide'].forEach(n=>addEventListener(n,release));
+document.addEventListener('visibilitychange',release);
+document.addEventListener('contextmenu',e=>{e.preventDefault();release()});
+addEventListener('keydown',e=>{if(e.ctrlKey||e.metaKey||e.altKey)release()});
+addEventListener('keyup',e=>{if(/^(Control|Meta|Alt)/.test(e.code))release()});
 $('jump').addEventListener('pointerdown',e=>{e.preventDefault();jump()});
 
 function drag(el,move,end){
   let id=null,last;
-  el.addEventListener('pointerdown',e=>{if(id!==null)return;id=e.pointerId;last=e;el.setPointerCapture(id);move(e,0)});
+  el.addEventListener('pointerdown',e=>{if(id!==null||e.button===2)return;id=e.pointerId;last=e;el.setPointerCapture(id);move(e,0)});
   el.addEventListener('pointermove',e=>{if(e.pointerId!==id)return;move(e,e.clientX-last.clientX,e.clientY-last.clientY);last=e});
   const stop=e=>{if(e.pointerId!==id)return;id=null;if(end)end()};
-  el.addEventListener('pointerup',stop);el.addEventListener('pointercancel',stop);
+  el.addEventListener('lostpointercapture',stop);el.addEventListener('pointerup',stop);el.addEventListener('pointercancel',stop);
 }
 drag($('stick'),e=>{
   const r=$('stick').getBoundingClientRect();
@@ -158,17 +167,139 @@ drag($('stick'),e=>{
 },()=>{joyX=joyY=0;$('knob').style.transform=''});
 drag(renderer.domElement,(e,dx,dy=0)=>{yaw-=dx*.008;pitch=Math.max(-1.4,Math.min(1.4,pitch-dy*.006))});
 
+// Деревья и блоки
+const B=1.2;
+let inst=[],logs=new Map(),cols=new Map(),wood=0,cool=0,note='';
+function resetWorld(){logs=new Map();cols=new Map();hud()}
+function hud(t){if(t!==undefined)note=t;$('info').textContent='Древесина: '+wood+(note?' · '+note:'')}
+const facing=()=>first?yaw+Math.PI:hero.rotation.y;
+function model(i){
+  const [x,y,z]=trees[i],g=new THREE.Group(),inner=new THREE.Group();
+  [[new THREE.CylinderGeometry(.22,.3,1.4,7),0x7a5232,.7],[new THREE.ConeGeometry(1.2,2.8,8),0x2f7a43,2.6]].forEach(([geo,color,h])=>{
+    const m=new THREE.Mesh(geo,new THREE.MeshLambertMaterial({color}));m.position.y=h;m.castShadow=true;inner.add(m);
+  });
+  g.add(inner);g.position.set(x,y,z);world.add(g);
+  const zero=new THREE.Matrix4().makeScale(0,0,0);
+  inst.forEach(m=>{m.setMatrixAt(i,zero);m.instanceMatrix.needsUpdate=true});
+  trees[i][1]=-999;
+  return {g,inner};
+}
+// Одни и те же события применяются у всех игроков
+function apply(e,mine){
+  if(e.t==='block'){
+    const key=e.x+','+e.z,col=cols.get(key)||[];
+    col.push([e.y,e.y+B]);cols.set(key,col);
+    const m=new THREE.Mesh(new THREE.BoxGeometry(B,B,B),new THREE.MeshLambertMaterial({color:col.length%2?0xc08a4e:0xab7741}));
+    m.position.set(e.x*B,e.y+B/2,e.z*B);m.castShadow=m.receiveShadow=true;world.add(m);return;
+  }
+  if(!trees[e.i])return;
+  let l=logs.get(e.i);
+  if(!l){l={state:'stand',hp:100};logs.set(e.i,l)}
+  if(e.t==='hit'&&(l.state==='stand'||l.state==='fallen')){
+    l.hp-=20;
+    if(mine)hud('Дерево: '+Math.max(0,l.hp)+' HP');
+    if(l.hp>0)return;
+    if(l.state==='stand'){
+      Object.assign(l,model(e.i),{state:'fallen',hp:60,fall:0});
+      l.g.rotation.y=l.ry=e.ry;
+      if(mine)hud('Дерево упало! 60 HP');
+    }else{
+      world.remove(l.g);l.state='gone';
+      if(mine){wood+=4;hud('+4 древесины')}
+    }
+  }else if(e.t==='take'&&l.state==='fallen'){
+    l.state='held';l.holder=mine?'me':e.p;l.anim=null;l.fall=1;
+  }else if(e.t==='drop'&&l.state==='held'){
+    l.state='fallen';l.ry=e.ry;l.holder=null;
+    l.anim={t:0,from:l.g.position.clone(),to:new THREE.Vector3(e.x-Math.sin(e.ry)*2,e.y+.6,e.z-Math.cos(e.ry)*2)};
+  }
+}
+function updateTrees(dt){
+  cool-=dt;
+  for(const l of logs.values()){
+    if(!l.g)continue;
+    if(l.state==='held'){
+      const o=l.holder==='me'?null:others.get(l.holder);
+      if(l.holder!=='me'&&!o)continue;
+      const at=o?o.g.position:p,r=o?o.g.rotation.y:facing();
+      l.g.position.set(at.x-Math.sin(r)*2,at.y+2.9,at.z-Math.cos(r)*2);
+      l.g.rotation.y=r;l.inner.rotation.x=Math.PI/2;
+      continue;
+    }
+    l.g.rotation.y=l.ry;
+    if(l.fall<1){l.fall=Math.min(1,l.fall+dt*1.3);l.inner.rotation.x=l.fall*l.fall*Math.PI/2;l.g.position.y+=dt*.78}
+    else l.inner.rotation.x=Math.PI/2;
+    if(l.anim){
+      const a=l.anim;a.t=Math.min(1,a.t+dt*1.6);
+      l.g.position.lerpVectors(a.from,a.to,a.t);l.g.position.y+=Math.sin(a.t*Math.PI)*2.5;
+      if(a.t===1)l.anim=null;
+    }
+  }
+}
+function emit(e){
+  apply(e,true);
+  if(room&&room.ws&&room.ws.readyState===1)room.ws.send(JSON.stringify({e}));
+}
+const held=()=>[...logs].find(([i,l])=>l.state==='held'&&l.holder==='me');
+function target(onlyFallen){
+  const f=facing(),fx=Math.sin(f),fz=Math.cos(f);let best=null,bd=3;
+  trees.forEach((t,i)=>{
+    const l=logs.get(i);let x=t[0],z=t[2];
+    if(l&&(l.state==='held'||l.state==='gone'))return;
+    if(l&&l.state==='fallen'){
+      const sx=Math.sin(l.ry),sz=Math.cos(l.ry),bx=l.g.position.x,bz=l.g.position.z;
+      const k=Math.max(0,Math.min(3.5,(p.x-bx)*sx+(p.z-bz)*sz));x=bx+sx*k;z=bz+sz*k;
+    }else if(onlyFallen)return;
+    const dx=x-p.x,dz=z-p.z,d=Math.hypot(dx,dz);
+    if(d<bd&&(d<1.2||(dx*fx+dz*fz)/d>.4)){bd=d;best=i}
+  });
+  return best;
+}
+function hit(){
+  if(cool>0||held())return;cool=.35;
+  const i=target(false);
+  if(i===null)hud('Подойдите к дереву');else emit({t:'hit',i,ry:facing()});
+}
+function take(){
+  if(held())return;
+  const i=target(true);
+  if(i===null)hud('Рядом нет поваленного дерева');else{emit({t:'take',i});hud('Дерево в руках')}
+}
+function toss(){
+  const h=held();if(!h)return;
+  const f=facing(),x=p.x+Math.sin(f)*8,z=p.z+Math.cos(f)*8;
+  emit({t:'drop',i:h[0],x,y:Math.max(0,heightAt(x,z)),z,ry:f});hud('');
+}
+function place(){
+  if(wood<2){hud('Нужно 2 древесины на блок');return}
+  const f=facing(),x=Math.round((p.x+Math.sin(f)*1.8)/B),z=Math.round((p.z+Math.cos(f)*1.8)/B);
+  const col=cols.get(x+','+z),y=col?col[col.length-1][1]:heightAt(x*B,z*B);
+  if(y>p.y+2.4){hud('Слишком высоко');return}
+  wood-=2;emit({t:'block',x,y,z});hud('');
+}
+// Пол под игроком с учётом блоков; бока блоков не пропускают
+function groundAt(){
+  for(const [key,col] of cols){
+    const [ix,iz]=key.split(',').map(Number),dx=p.x-ix*B,dz=p.z-iz*B,h=B/2+.35;
+    if(Math.abs(dx)>=h||Math.abs(dz)>=h)continue;
+    if(col.some(([lo,hi])=>p.y<hi-.45&&p.y+1.8>lo)){
+      if(Math.abs(dx)>Math.abs(dz))p.x=ix*B+Math.sign(dx||1)*h;else p.z=iz*B+Math.sign(dz||1)*h;
+    }
+  }
+  let g=heightAt(p.x,p.z);
+  for(const [key,col] of cols){
+    const [ix,iz]=key.split(',').map(Number);
+    if(Math.abs(p.x-ix*B)<B/2+.3&&Math.abs(p.z-iz*B)<B/2+.3)for(const [,hi] of col)if(p.y>=hi-.45)g=Math.max(g,hi);
+  }
+  return g;
+}
+[['bHit',hit],['bTake',take],['bThrow',toss],['bBlock',place]].forEach(([id,fn])=>$(id).addEventListener('pointerdown',e=>{e.preventDefault();fn()}));
+addEventListener('keydown',e=>{if(e.repeat||e.target===$('code'))return;const fn={KeyE:take,KeyQ:toss,KeyF:place}[e.code];if(fn)fn()});
+renderer.domElement.addEventListener('contextmenu',e=>e.preventDefault());
+renderer.domElement.addEventListener('pointerdown',e=>{if(e.button===2)hit()});
 const p=hero.position,clock=new THREE.Clock();
 build();
-let wood=0,activeTree=null,treeStates={},blocksGroup=new THREE.Group(),blockObjects=new Map();scene.add(blocksGroup);
-const setWood=n=>{wood=Math.max(0,n|0);$('wood').textContent=wood};
-function clearBlocks(){while(blocksGroup.children.length){const o=blocksGroup.children[0];blocksGroup.remove(o);o.geometry?.dispose();o.material?.dispose()}blockObjects.clear()}
-function addBlock(b){if(blockObjects.has(b.id))return;const mesh=new THREE.Mesh(new THREE.BoxGeometry(1.8,1.8,1.8),new THREE.MeshLambertMaterial({color:0x9a693d}));mesh.position.set(b.x,b.y,b.z);mesh.castShadow=mesh.receiveShadow=true;blocksGroup.add(mesh);blockObjects.set(b.id,mesh)}
-function applyTreeState(id,state){treeStates[id]=state;const t=trees.find(q=>q.id===id);if(!t)return;t.phase=state.phase;t.hits=state.hits||0;if(t.phase==='chopped'){t.trunk.visible=false;t.crown.visible=false;t.stump.visible=true;t.group.rotation.set(0,0,0);t.fall=1}else if(t.phase==='fallen'){t.trunk.visible=true;t.crown.visible=true;t.stump.visible=false;if(t.fall>=1)t.group.rotation.z=t.fallSign*Math.PI*.48}}
-function hitTree(){if(!activeTree)return;const t=activeTree;if(room&&room.ready&&room.ws&&room.ws.readyState===1){room.ws.send(JSON.stringify({type:'treeHit',treeId:t.id}))}else{t.hits++;if(t.phase==='standing'&&t.hits>=4){t.phase='fallen';t.fall=0}else if(t.phase==='fallen'&&t.hits>=6){t.phase='chopped';t.trunk.visible=false;t.crown.visible=false;t.stump.visible=true;setWood(wood+4)}}}
-function placeBlock(){if(wood<2){say('Нужно 2 дерева для блока.');return}const dir=new THREE.Vector3(Math.sin(yaw),0,Math.cos(yaw));const x=Math.round((p.x+dir.x*3)/1.8)*1.8,z=Math.round((p.z+dir.z*3)/1.8)*1.8;const y=heightAt(x,z)+.9;const b={x,y,z};if(room&&room.ready&&room.ws&&room.ws.readyState===1){room.ws.send(JSON.stringify({type:'blockPlace',block:b}))}else{setWood(wood-2);addBlock({...b,id:'local'+Date.now()})}}
-$('action').addEventListener('click',e=>{hitTree();e.currentTarget.blur()});$('place').addEventListener('click',e=>{placeBlock();e.currentTarget.blur()});
-$('regen').addEventListener('click',e=>{build();treeStates={};clearBlocks();setWood(0);e.currentTarget.blur()});
+$('regen').addEventListener('click',e=>{build();e.currentTarget.blur()});
 
 // Мультиплеер: у всех в комнате карта строится из её номера
 const others=new Map();let room=null,timer=0;
@@ -211,13 +342,11 @@ function connect(code){
     if(room!==r)return;
     const ws=r.ws=new WebSocket((location.protocol==='https:'?'wss://':'ws://')+location.host+'/?room='+code);
     ws.onopen=()=>{if(room===r&&!r.ready)start(r,code)};
-    ws.onmessage=e=>{const m=JSON.parse(e.data);
-      if(m.type==='world'){r.playerId=m.playerId;treeStates=m.trees||{};for(const [id,state] of Object.entries(treeStates))applyTreeState(id,state);(m.blocks||[]).forEach(addBlock);setWood(m.wood||0)}
-      else if(m.type==='pos')players.set(m.id,{v:m.v,t:Date.now()});
-      else if(m.type==='bye')players.delete(m.id);
-      else if(m.type==='treeState')applyTreeState(m.treeId,m.state);
-      else if(m.type==='inventory'&&m.id===r.playerId)setWood(m.wood);
-      else if(m.type==='blockAdded')addBlock(m.block);
+    ws.onmessage=e=>{
+      const m=JSON.parse(e.data);
+      if(m.hist){const keep=p.clone();wood=r.synced?wood:0;r.synced=true;build(Number(code)+1);p.copy(keep);m.hist.forEach(x=>apply(x,false))}
+      else if(m.e)apply(m.e,false);
+      else if(m.bye)players.delete(m.bye);else players.set(m.id,{v:m.v,t:Date.now()});
     };
     ws.onclose=()=>{if(room!==r)return;players.clear();setTimeout(open,2000)};
   };
@@ -225,7 +354,7 @@ function connect(code){
   timer=setInterval(()=>{
     if(!r.ready)return;
     const up=r.ws.readyState===1;
-    if(up&&r.ws.bufferedAmount<4096)r.ws.send(JSON.stringify({type:'pos',v:myPos()}));
+    if(up&&r.ws.bufferedAmount<4096)r.ws.send(JSON.stringify(myPos()));
     const all={};
     for(const [id,o] of players){if(Date.now()-o.t>15000)players.delete(id);else all[id]=o.v}
     show(all,'');
@@ -270,18 +399,18 @@ setTimeout(fromLink,0);
   p.x+=vx*dt;p.z+=vz*dt;
   const far=Math.hypot(p.x,p.z);
   if(far>78){p.x*=78/far;p.z*=78/far}
-  for(const t of trees){if(t.phase!=='standing')continue;const dx=p.x-t.x,dz=p.z-t.z,d=Math.hypot(dx,dz);if(d<.75&&d>0&&p.y<t.y+2){p.x=t.x+dx/d*.75;p.z=t.z+dz/d*.75}}
+  for(const [tx,ty,tz] of trees){
+    const dx=p.x-tx,dz=p.z-tz,d=Math.hypot(dx,dz);
+    if(d<.75&&d>0&&p.y<ty+2){p.x=tx+dx/d*.75;p.z=tz+dz/d*.75}
+  }
 
   vy-=25*dt;p.y+=vy*dt;
-  const g=heightAt(p.x,p.z);
+  const g=groundAt();
   let ground=false;
   if(p.y<=g||(grounded&&vy<=0&&p.y-g<.4)){p.y=g;vy=0;ground=true}
   grounded=ground;
   coyote=ground?.1:coyote-dt;jumpWish-=dt;
   if(jumpWish>0&&coyote>0){vy=9.5;jumpWish=coyote=0;grounded=false}
-  activeTree=null;let nearest=3.4;
-  for(const t of trees){if(t.phase==='standing'||t.phase==='fallen'){const d=Math.hypot(p.x-t.x,p.z-t.z);if(d<nearest&&Math.abs(p.y-t.y)<3){nearest=d;activeTree=t}}if(t.phase==='fallen'&&t.fall<1){t.fall=Math.min(1,t.fall+dt*1.7);t.group.rotation.z=t.fallSign*t.fall*Math.PI*.48}else if(t.phase==='fallen')t.group.rotation.z=t.fallSign*Math.PI*.48}
-  $('action').hidden=!activeTree;$('action').textContent=activeTree?(activeTree.phase==='fallen'?'Добить ствол (E)':'Рубить дерево (E)'):'Рубить дерево';
   sun.position.set(p.x+8,p.y+16,p.z+6);sun.target.position.copy(p);
 
   const moving=Math.hypot(vx,vz)>.3;
@@ -309,6 +438,7 @@ setTimeout(fromLink,0);
       const d=o.r-o.g.rotation.y;o.g.rotation.y+=Math.atan2(Math.sin(d),Math.cos(d))*Math.min(1,dt*12);
     }
   }
+  updateTrees(dt);
   renderer.render(scene,camera);
 })();
 }

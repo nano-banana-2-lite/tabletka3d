@@ -30,14 +30,25 @@ canvas{position:fixed;inset:0;touch-action:none}
 #jump{right:20px;width:96px;height:96px;border:0;color:var(--ink);font:600 15px system-ui,sans-serif}
 /* на компьютере с мышью телефонные кнопки не нужны */
 @media (hover:hover) and (pointer:fine){#stick,#jump,#acts{display:none}}
+#invBtn{position:fixed;right:12px;top:calc(62px + env(safe-area-inset-top,0px));z-index:3;border:0;border-radius:20px;padding:10px 16px;background:var(--pad);color:var(--ink);font:600 14px system-ui,sans-serif}
+#inv{position:fixed;z-index:2;left:50%;top:50%;transform:translate(-50%,-50%);width:min(92vw,360px);max-height:70vh;overflow:auto;box-sizing:border-box;padding:12px;border-radius:16px;background:var(--sky);box-shadow:0 8px 30px #0006}
+#inv[hidden]{display:none}
+#slots{display:grid;grid-template-columns:repeat(4,1fr);gap:6px}
+#slots div{aspect-ratio:1;border-radius:10px;background:var(--pad);font-size:11px;display:flex;flex-direction:column;align-items:center;justify-content:center}
+#slots b{font-size:16px}
+#craft{display:flex;flex-direction:column;gap:6px;margin-top:10px}
+#craft button{border:0;border-radius:10px;padding:9px;background:var(--pad);color:var(--ink);font:600 13px system-ui,sans-serif}
+#craft button:disabled{opacity:.4}
 </style>
 </head>
 <body>
-<div id="hint">Джойстик или WASD, прыжок — пробел. Клик — захватить мышь, Esc или Tab — отпустить. ПКМ — удар, E — взять, Q — кинуть, F — блок.<br>Тяните экран, чтобы повернуть камеру.</div>
+<div id="hint">Джойстик или WASD, прыжок — пробел. Клик — захватить мышь, Esc или Tab — отпустить. ПКМ — удар, E — взять, Q — кинуть, F — блок, G — верстак, I — инвентарь, R — упасть.<br>Тяните экран, чтобы повернуть камеру.</div>
 <button id="regen">Новая карта</button>
 <div id="net"><input id="code" inputmode="numeric" maxlength="4" placeholder="Номер" aria-label="Номер комнаты"><button id="join">Войти в комнату</button><button id="invite">Позвать друга</button><div id="status" role="status"></div></div>
 <div id="stick" class="ctl"><div id="knob"></div></div>
 <div id="info"></div>
+<button id="invBtn">Инвентарь (I)</button>
+<div id="inv" hidden><div id="slots"></div><div id="craft"></div></div>
 <div id="cross" hidden style="position:fixed;left:50%;top:50%;width:6px;height:6px;margin:-3px;border-radius:50%;background:#fff;box-shadow:0 0 3px #000;pointer-events:none"></div>
 <div id="acts"><button id="bHit">Удар</button><button id="bTake">Взять (E)</button><button id="bThrow">Кинуть (Q)</button><button id="bBlock">Блок (F)</button></div>
 <button id="jump" class="ctl">Прыжок</button>
@@ -175,7 +186,7 @@ let inst=[],logs=new Map(),cols=new Map(),wood=0,cool=0,note='';
 let PW=null,down=0,me=null,acc=0,replay=false;
 const V=(x,y,z)=>new CANNON.Vec3(x,y,z);
 function resetWorld(){
-  logs=new Map();cols=new Map();down=0;me=null;hero.rotation.set(0,0,0);
+  piles=new Map();benches=[];logs=new Map();cols=new Map();down=0;me=null;hero.rotation.set(0,0,0);
   PW=new CANNON.World();PW.gravity.set(0,-20,0);PW.solver.iterations=12;PW.allowSleep=true;
   PW.defaultContactMaterial.friction=.5;PW.defaultContactMaterial.restitution=.25;
   const data=[];
@@ -190,7 +201,39 @@ function chain(mass,r,offsets){
   offsets.forEach(y=>b.addShape(new CANNON.Sphere(r),V(0,y,0)));
   return b;
 }
-function hud(t){if(t!==undefined)note=t;$('info').textContent='Древесина: '+wood+(note?' · '+note:'')}
+function hud(t){if(t!==undefined)note=t;$('info').textContent=note}
+// Инвентарь: 12 слотов, предметы по 30, инструмент по одному
+const NAMES={wood:'Древесина',fiber:'Волокна',rope:'Верёвка',block:'Блок',bench:'Верстак',axe:'Топор'};
+let inv=Array(12).fill(null),piles=new Map(),benches=[];
+const max=id=>id==='axe'?1:30;
+const count=id=>inv.reduce((n,o)=>n+(o&&o.id===id?o.n:0),0);
+function give(id,n){
+  for(const o of inv)if(o&&o.id===id){const k=Math.min(n,max(id)-o.n);o.n+=k;n-=k}
+  for(let i=0;i<inv.length&&n>0;i++)if(!inv[i]){const k=Math.min(n,max(id));inv[i]={id,n:k};n-=k}
+  draw();return n;
+}
+function spend(id,n){
+  for(let i=inv.length-1;i>=0&&n>0;i--){const o=inv[i];if(!o||o.id!==id)continue;const k=Math.min(n,o.n);o.n-=k;n-=k;if(!o.n)inv[i]=null}
+  draw();
+}
+const RECIPES=[['rope',{fiber:3}],['bench',{wood:6,fiber:3}],['block',{wood:4},true],['axe',{rope:2,wood:2},true]];
+const nearBench=()=>benches.some(b=>Math.hypot(b[0]-hero.position.x,b[1]-hero.position.z)<3.5);
+function draw(){
+  const near=nearBench();
+  $('slots').innerHTML=inv.map(o=>'<div>'+(o?NAMES[o.id]+'<b>'+o.n+'</b>':'')+'</div>').join('');
+  $('craft').innerHTML=RECIPES.map(([id,cost,bench],k)=>'<button data-k="'+k+'"'+((bench&&!near)||Object.keys(cost).some(c=>count(c)<cost[c])?' disabled':'')+'>'+NAMES[id]+': '+Object.entries(cost).map(([c,n])=>NAMES[c].toLowerCase()+' '+n).join(', ')+(bench?' (у верстака)':'')+'</button>').join('')+(count('bench')?'<button data-k="put">Поставить верстак (G)</button>':'');
+}
+function craft(k){
+  const [id,cost,bench]=RECIPES[k];
+  if((bench&&!nearBench())||Object.keys(cost).some(c=>count(c)<cost[c]))return;
+  const saved=JSON.stringify(inv);
+  for(const c in cost)spend(c,cost[c]);
+  if(give(id,1)){inv=JSON.parse(saved);draw();hud('Инвентарь полон')}else hud('Создано: '+NAMES[id]);
+}
+function toggleInv(){
+  const el=$('inv');el.hidden=!el.hidden;
+  if(!el.hidden){draw();if(document.pointerLockElement)document.exitPointerLock()}
+}
 const facing=()=>first?yaw+Math.PI:hero.rotation.y;
 function model(i){
   const [x,y,z]=trees[i],g=new THREE.Group();
@@ -208,6 +251,14 @@ function sync(l){l.g.position.copy(l.b.position);l.g.quaternion.copy(l.b.quatern
 function settle(){for(let k=0;k<240;k++)PW.step(1/60)}
 // Одни и те же события применяются у всех игроков
 function apply(e,mine){
+  if(e.t==='pick'){const m=piles.get(e.i);if(m){world.remove(m);piles.delete(e.i)}return}
+  if(e.t==='bench'){
+    const g=new THREE.Group(),mat=new THREE.MeshLambertMaterial({color:0x9a6a3c});
+    [[1.2,.2,1.2,0,.8,0],[.15,.7,.15,-.45,.35,-.45],[.15,.7,.15,.45,.35,-.45],[.15,.7,.15,-.45,.35,.45],[.15,.7,.15,.45,.35,.45]].forEach(([w,h,dp,x,y,z])=>{const m=new THREE.Mesh(new THREE.BoxGeometry(w,h,dp),mat);m.position.set(x,y,z);m.castShadow=true;g.add(m)});
+    g.position.set(e.x*B,e.y,e.z*B);world.add(g);
+    const key=e.x+','+e.z,col=cols.get(key)||[];col.push([e.y,e.y+.9]);cols.set(key,col);benches.push([e.x*B,e.z*B]);
+    const box=new CANNON.Body({mass:0,shape:new CANNON.Box(V(.6,.45,.6))});box.position.set(e.x*B,e.y+.45,e.z*B);PW.addBody(box);return;
+  }
   if(e.t==='block'){
     const key=e.x+','+e.z,col=cols.get(key)||[];
     col.push([e.y,e.y+B]);cols.set(key,col);
@@ -220,11 +271,15 @@ function apply(e,mine){
   let l=logs.get(e.i);
   if(!l){l={state:'stand',hp:100};logs.set(e.i,l)}
   if(e.t==='hit'&&(l.state==='stand'||l.state==='fallen')){
-    l.hp-=20;
+    l.hp-=e.d||20;
     if(mine)hud('Дерево: '+Math.max(0,l.hp)+' HP');
     if(l.hp>0){if(l.b){l.b.wakeUp();l.b.velocity.y+=1.5}return}
     if(l.state==='stand'){
+      const [tx,ty,tz]=trees[e.i];
       Object.assign(l,model(e.i),{state:'fallen',hp:60});
+      const pile=new THREE.Group(),green=new THREE.MeshLambertMaterial({color:0x3f9a4c});
+      [[0,0,.6],[.6,.3,.4],[-.5,.4,.45],[.1,-.6,.4]].forEach(([x,z,r])=>{const m=new THREE.Mesh(new THREE.SphereGeometry(r,7,5),green);m.scale.y=.45;m.position.set(x,r*.25,z);pile.add(m)});
+      pile.position.set(tx,ty,tz);world.add(pile);piles.set(e.i,pile);
       // только толчок у макушки, дальше всё делает гравитация
       l.b.angularVelocity.set(Math.cos(e.ry)*1.2,0,-Math.sin(e.ry)*1.2);
       l.b.velocity.set(Math.sin(e.ry)*1.9,0,Math.cos(e.ry)*1.9);
@@ -232,7 +287,7 @@ function apply(e,mine){
       if(mine)hud('Дерево упало! 60 HP');
     }else{
       world.remove(l.g);PW.remove(l.b);l.state='gone';
-      if(mine){wood+=4;hud('+4 древесины')}
+      if(mine)hud(give('wood',4)?'Инвентарь полон':'+4 древесины')
     }
   }else if(e.t==='take'&&l.state==='fallen'){
     l.state='held';l.holder=mine?'me':e.p;PW.remove(l.b);l.leaves.visible=false;
@@ -246,11 +301,11 @@ function apply(e,mine){
   }
 }
 // Сбитая таблетка тоже настоящее тело
-function knock(v){
+function knock(v,msg){
   const h=held();if(h)emit({t:'drop',i:h[0],x:p.x,y:p.y+2.4,z:p.z,ry:facing(),v:0});
   me=chain(8,.45,[-.45,.45]);me.position.set(p.x,p.y+.95,p.z);
   me.velocity.set(v.x*.8,6,v.z*.8);me.angularVelocity.set(v.z*.5,0,-v.x*.5);
-  PW.addBody(me);down=2.8;hud('Вас сбило деревом!');
+  PW.addBody(me);down=2.8;hud(msg===undefined?'Вас сбило деревом!':msg);
 }
 function lean(){
   if(!me)return {a:0,r:facing()};
@@ -307,10 +362,15 @@ function target(onlyFallen){
 function hit(){
   if(cool>0||down>0||held())return;cool=.35;
   const i=target(false);
-  if(i===null)hud('Подойдите к дереву');else emit({t:'hit',i,ry:facing()});
+  if(i===null)hud('Подойдите к дереву');else emit({t:'hit',i,ry:facing(),d:count('axe')?35:20});
 }
 function take(){
   if(held()||down>0)return;
+  for(const [k,m] of piles)if(Math.hypot(m.position.x-p.x,m.position.z-p.z)<2){
+    const n=4+Math.floor(Math.random()*3),left=give('fiber',n);
+    if(left<n){emit({t:'pick',i:k});hud('+'+(n-left)+' волокон')}else hud('Инвентарь полон');
+    return;
+  }
   const i=target(true);
   if(i===null)hud('Рядом нет поваленного дерева');else{emit({t:'take',i});hud('Дерево в руках')}
 }
@@ -319,13 +379,25 @@ function toss(){
   const f=facing();
   emit({t:'drop',i:h[0],x:p.x+Math.sin(f),y:p.y+2.2,z:p.z+Math.cos(f),ry:f,v:12});hud('');
 }
-function place(){
-  if(wood<2){hud('Нужно 2 древесины на блок');return}
+function place(type){
+  const id=type==='bench'?'bench':'block';
+  if(down>0)return;
+  if(!count(id)){hud(id==='block'?'Нет блоков: сделайте на верстаке':'Нет верстака: откройте инвентарь');return}
   const f=facing(),x=Math.round((p.x+Math.sin(f)*1.8)/B),z=Math.round((p.z+Math.cos(f)*1.8)/B);
   const col=cols.get(x+','+z),y=col?col[col.length-1][1]:heightAt(x*B,z*B);
   if(y>p.y+2.4){hud('Слишком высоко');return}
-  wood-=2;emit({t:'block',x,y,z});hud('');
+  spend(id,1);emit({t:id,x,y,z});hud('');
 }
+function fall(){
+  if(me)return;
+  const f=facing();knock({x:Math.sin(f)*2.5,z:Math.cos(f)*2.5},'');
+}
+$('invBtn').addEventListener('click',e=>{e.currentTarget.blur();toggleInv()});
+$('inv').addEventListener('click',e=>{
+  const k=e.target.dataset.k;
+  if(k==='put')place('bench');else if(k!==undefined)craft(+k);
+  draw();
+});
 // Пол под игроком с учётом блоков; бока блоков не пропускают
 function groundAt(){
   for(const [key,col] of cols){
@@ -342,8 +414,8 @@ function groundAt(){
   }
   return g;
 }
-[['bHit',hit],['bTake',take],['bThrow',toss],['bBlock',place]].forEach(([id,fn])=>$(id).addEventListener('pointerdown',e=>{e.preventDefault();fn()}));
-addEventListener('keydown',e=>{if(e.repeat||e.target===$('code'))return;const fn={KeyE:take,KeyQ:toss,KeyF:place}[e.code];if(fn)fn()});
+[['bHit',hit],['bTake',take],['bThrow',toss],['bBlock',()=>place()]].forEach(([id,fn])=>$(id).addEventListener('pointerdown',e=>{e.preventDefault();fn()}));
+addEventListener('keydown',e=>{if(e.repeat||e.target===$('code'))return;const fn={KeyE:take,KeyQ:toss,KeyF:()=>place(),KeyG:()=>place('bench'),KeyR:fall,KeyI:toggleInv}[e.code];if(fn)fn()});
 renderer.domElement.addEventListener('contextmenu',e=>e.preventDefault());
 renderer.domElement.addEventListener('pointerdown',e=>{if(e.button===2)hit()});
 // Мышь: клик захватывает, Esc или Tab освобождают
@@ -406,7 +478,7 @@ function connect(code){
     ws.onopen=()=>{if(room===r&&!r.ready)start(r,code)};
     ws.onmessage=e=>{
       const m=JSON.parse(e.data);
-      if(m.hist){const keep=p.clone();wood=r.synced?wood:0;r.synced=true;build(Number(code)+1);p.copy(keep);replay=true;m.hist.forEach(x=>apply(x,false));replay=false}
+      if(m.hist){const keep=p.clone();if(!r.synced)inv=Array(12).fill(null);r.synced=true;build(Number(code)+1);p.copy(keep);replay=true;m.hist.forEach(x=>apply(x,false));replay=false}
       else if(m.e)apply(m.e,false);
       else if(m.bye)players.delete(m.bye);else players.set(m.id,{v:m.v,t:Date.now()});
     };
